@@ -21,7 +21,8 @@ class DenseSolver:
         NNT: CPUArray,
         mask: BooleanCPUArray, 
         pgd_step: float, pgd_max_iters: int = 1000,
-        optimality_tolerance: float = 1e-5, feasibility_tolerance: float = 1e-5
+        optimality_tolerance: float = 1e-5,
+        feasibility_tolerance: float = 1e-5
     ):
         self._X_0: CPUArray = X_0
         self._X_ek: CPUArray = cpu_array(X_0)

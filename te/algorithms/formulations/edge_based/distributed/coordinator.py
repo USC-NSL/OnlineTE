@@ -113,8 +113,9 @@ class OnlineTECoordinator(TELP[EdgeBasedOnlineTEParameters], DistributedSolverNo
             self._mlu_params,
             # The feasibility and optimality tolerances for the inner MLU problem
             # most be tighter!
-            self._problem_description.eval_params.feasibility_tolerance * 0.1,
-            self._problem_description.eval_params.optimality_tolerance * 0.1
+            self.feasibility_tolerance * 0.1,
+            min(1e-5, self.optimality_tolerance * 0.1),
+            self.objective
         )
         self._mlu_solver.rho = self._solver_params.Rho
         self._mlu_solver.alpha = self._alpha

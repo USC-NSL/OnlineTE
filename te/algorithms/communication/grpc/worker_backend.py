@@ -101,15 +101,17 @@ class OnlineTEWorkerNodeListener(OnlineTECoreServicer):
         return array_to_serialized_message(X_bar)
     
     def DoNetworkUpdate(self, request: core_messages.NetworkUpdateRequest, context):
-        runtime, means, total_flow = self._backend.do_inner_loop_update(request.epoch)
+        runtime, means, data = self._backend.do_inner_loop_update(request.epoch)
         return core_messages.NetworkUpdateResponse(
-            runtime_ns=runtime, means=array_to_serialized_message(means),
-            demand=total_flow
+            runtime_ns=runtime,
+            means=array_to_serialized_message(means),
+            data=data
         )
     
     def UpdateWorkerNode(self, request: core_messages.UpdateMessage, context):
         self._backend.update_cached_values(
-            serialized_message_to_array(request.sharing_bias)
+            serialized_message_to_array(request.sharing_bias),
+            serialized_message_to_array(request.edge_dual)
         )
         return Empty()
     

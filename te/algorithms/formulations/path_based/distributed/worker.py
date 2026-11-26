@@ -1,7 +1,7 @@
 import time
 import numpy as np
 import networkx as nx
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Dict, Any
 from numba.typed import List as NumbaList
 from array_utils import set_global_precision
 from array_utils.cpu.types import *
@@ -12,7 +12,7 @@ from te.algorithms.sub_algorithms.pgd import do_path_based_maxflow_pgd, do_path_
 from te.path_providers import *
 from te.path_providers.sparse_ops import *
 from utils.logging import as_warning
-from .solver_params import PathBasedOnlineTEParameters
+from .solver_params import PathBasedOnlineTEParameters, WorkerUpdateDataKeys
 
 
 class DenseSolver:
@@ -27,7 +27,8 @@ class DenseSolver:
         adjust_step_size: bool,
         capacities: CPUArray,
         scale_with_capacity: bool,
-        objective: TEObjective, optimality_tolerance: float = 1e-5
+        objective: TEObjective,
+        optimality_tolerance: float = 1e-5
     ):
         self._demands: CPUArray = demands
         K, N, T = alpha_shape
@@ -89,6 +90,16 @@ class DenseSolver:
     @property
     def total_flow(self) -> float:
         return np.sum(np.multiply(np.sum(self._Y_tk, axis=0), self._demands))
+
+    def get_dual_objective_term(self, edge_duals: CPUArray) -> float:
+        return get_dual_objective_term(
+            edge_duals,
+            self._alpha_rows,
+            self._alpha_cols,
+            self._beta,
+            self._demands,
+            self._objective == TEObjective.MAX_FLOW
+        )
 
     def set_demands(self, demands: CPUArray):
         self._demands = demands
@@ -153,6 +164,7 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self._beta_k_chunk: Optional[IntegerCPUArray] = None
 
         self._sharing_bias_cached: Optional[CPUArray] = None
+        self._edge_duals_cached: Optional[CPUArray] = None
 
         self._dense_solver: Optional[DenseSolver] = None
 
@@ -246,6 +258,7 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
                 self._path_object.save(path)
         warm_start_jit()
         self._sharing_bias_cached = cpu_zeros((graph.number_of_edges(),))
+        self._edge_duals_cached = cpu_zeros((graph.number_of_edges(),))
         self._dense_solver = DenseSolver(
             demands=cpu_fill((self.assigned_commodity_count,), 1),
             alpha_shape=self._path_object.shape,
@@ -262,14 +275,20 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
             objective=self._objective
         )
 
-    def do_inner_loop_pgd_update(self, epoch: int) -> Tuple[int, CPUArray, Optional[float]]:
+    def do_inner_loop_pgd_update(self, epoch: int) -> Tuple[int, CPUArray, Dict[str, Any]]:
         start = time.perf_counter_ns()
         mean = self._dense_solver.update(self._sharing_bias_cached)
-        total_flow = self._dense_solver.total_flow
-        return (time.perf_counter_ns() - start) // 1000, mean, total_flow
+        data = {
+            WorkerUpdateDataKeys.TOTAL_FLOW:
+                self._dense_solver.total_flow,
+            WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM:
+                self._dense_solver.get_dual_objective_term(self._edge_duals_cached)
+        }
+        return (time.perf_counter_ns() - start) // 1000, mean, data
 
-    def update_cached_values(self, sharing_bias: CPUArray):
+    def update_cached_values(self, sharing_bias: CPUArray, edge_duals: CPUArray):
         self._sharing_bias_cached = sharing_bias
+        self._edge_duals_cached = edge_duals
     
     def report_chunk(self) -> CPUArray:
         return self._dense_solver.X_ek

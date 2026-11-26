@@ -29,24 +29,25 @@ class PDLPMLU(ControllerMLUSolver):
         solver_params: PDLPMLUParams,
         feasibility_tolerance: float,
         optimality_tolerance: float,
-        objective: TEObjective = TEObjective.MLU,
-        num_domains: int = 1
+        objective: TEObjective = TEObjective.MLU
     ):
         self._num_edges: int = num_edges
         self._capacities: np.ndarray = np.array(capacities, dtype=np.float64)
         self._solver_params = solver_params
-        self._num_domains = num_domains
         self._objective = objective
         self._feasibility_tolerance = feasibility_tolerance
         self._optimality_tolerance = optimality_tolerance
 
+        self._beta = 0
         self._current_F: np.ndarray = None
+        self._reserved: Optional[CPUArray] = None
+        self._current_J: np.ndarray = None
         self._solved: bool = False
         self._lp: Optional[pdlp.QuadraticProgram] = None
         self._pdlp_params: Optional[solvers_pb2.PrimalDualHybridGradientParams] = None
 
         # `Z` has length `N * d` and we need one more variable for `u`
-        self._NUM_VARIABLES: int = num_edges * num_domains + 1
+        self._NUM_VARIABLES: int = num_edges + 1
         # `N` capacity constraints are needed
         self._NUM_CONSTRAINTS: int = num_edges
 
@@ -68,9 +69,6 @@ class PDLPMLU(ControllerMLUSolver):
     @property
     def solver_params(self) -> PDLPMLUParams:
         return self._solver_params
-    @property
-    def num_domains(self) -> int:
-        return self._num_domains
     @property
     def is_solved(self) -> bool:
         return self._solved
@@ -97,24 +95,25 @@ class PDLPMLU(ControllerMLUSolver):
         constraints = ConstraintVector.allocate(self._NUM_VARIABLES, self._NUM_CONSTRAINTS)
 
         N = self.num_edges
-        D = self.num_domains
+        R = self._reserved
         for e in range(N):
-            for d in range(D):
-                constraints.coeffs[e, e + d*N] = 1.0
+            constraints.coeffs[e, e] = 1.0
             constraints.coeffs[e, -1] = -self.capacities[e]
         constraints.lowers.fill(-np.inf)
+        constraints.uppers = -R
         return constraints
     
     def _get_objective_matrix_diagonal(self) -> np.ndarray:
-        d = np.full((self._NUM_VARIABLES,), fill_value=self.rho)
-        d[-1] = 0
+        d = np.full((self._NUM_VARIABLES,), fill_value=(self.rho + self.beta))
+        d[-1] -= self.rho
         return d
     
     def _get_objective_vector(self) -> np.ndarray:
         out = np.zeros((self._NUM_VARIABLES,))
         out[:-1] = -self._current_F * self.rho
         if self.is_mlu:
-            out[-1] = self.alpha * self.num_domains
+            out[-1] = self.alpha
+        out += -self._current_J * self.beta
         return out
 
     def update_F_m(self, new_F: CPUArray, rho: Optional[float] = None):
@@ -124,6 +123,17 @@ class PDLPMLU(ControllerMLUSolver):
         self._solved = False
         self._lp.set_objective_matrix_diagonal(self._get_objective_matrix_diagonal())
         self._lp.objective_vector = self._get_objective_vector()
+
+    def update_J_n(self, J_n: CPUArray):
+        self._current_J = np.array(J_n, dtype=np.float64).flatten()
+        self._solved = False
+        self._lp.set_objective_matrix_diagonal(self._get_objective_matrix_diagonal())
+        self._lp.objective_vector = self._get_objective_vector()
+
+    def update_R_n(self, R_n: CPUArray):
+        self._reserved = np.array(R_n, dtype=np.float64).flatten()
+        self._solved = False
+        self._lp.constraint_upper_bounds = -self._reserved
     
     def _make_variables(self):
         assert self._lp is None
@@ -148,6 +158,10 @@ class PDLPMLU(ControllerMLUSolver):
         print(as_info(f"PDLP objective convergence tolerance: {self._optimality_tolerance}"))
         print(as_info(f"PDLP constraint feasibility tolerance: {self._feasibility_tolerance}"))
         self._pdlp_params = PDHG_PARAMS
+
+        # Initiate reserved flows to 0
+        self._reserved = np.zeros((self._num_edges,), dtype=np.float64)
+        self._current_J = np.zeros((self._NUM_VARIABLES,), dtype=np.float64)
     
     def _add_constraints(self):
         assert self._lp is not None
@@ -170,9 +184,10 @@ class PDLPMLU(ControllerMLUSolver):
         return cpu_cast_float(self._last_result.primal_solution[-1])
     @property
     def current_Z(self) -> CPUArray:
-        if self.num_domains > 1:
-            return cpu_array(self._last_result.primal_solution[:-1]).reshape((self.num_domains, self.num_edges))
         return cpu_array(self._last_result.primal_solution[:-1])
+    @property
+    def current_lambda(self) -> CPUArray:
+        return cpu_array(self._last_result.dual_solution)
     
     def close(self):
         pass

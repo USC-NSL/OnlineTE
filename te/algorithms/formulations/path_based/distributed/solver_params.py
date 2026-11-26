@@ -40,3 +40,8 @@ class PathBasedOnlineTEParameters(SolverParams):
         if self.Rho > self.Eta:
             as_warning(f"Outer ADMM step size (`Rho`) = {self.Rho} is strictly larger "
                        f"than inner ADMM step size (`Eta`) = {self.Eta}.\nThis is almost never beneficial.")
+
+
+class WorkerUpdateDataKeys:
+    TOTAL_FLOW = "TOTAL_FLOW"
+    DUAL_OBJECTIVE_TERM = "DUAL_OBJECTIVE_TERM"

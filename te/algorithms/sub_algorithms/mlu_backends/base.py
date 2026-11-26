@@ -37,6 +37,14 @@ class ControllerMLUSolver(ABC):
         self._rho = rho
 
     @property
+    def beta(self) -> float:
+        """Domain problem step size (can be `0` when there is no hierarchy)"""
+        return self._beta
+    @beta.setter
+    def beta(self, beta: float):
+        self._beta = beta
+
+    @property
     @abstractmethod
     def num_edges(self) -> int:
         """Number of edges in the network"""
@@ -52,10 +60,6 @@ class ControllerMLUSolver(ABC):
     @abstractmethod
     def solver_params(self) -> SolverParams:
         """MLU Solver Parameters"""
-    @property
-    @abstractmethod
-    def num_domains(self) -> int:
-        """Number of domains"""
     @property
     @abstractmethod
     def is_solved(self) -> bool:
@@ -95,6 +99,18 @@ class ControllerMLUSolver(ABC):
 
         Optionally, this may also accept a new value for `rho`. Note that `rho` _ONLY_ appears in
         the objective and hence warm-starting is trivial.
+        """
+    @abstractmethod
+    def update_J_n(self, J_n: CPUArray):
+        """
+        (Hierarchy Only)
+        Similar to `update_F_m`, but instead of the bias term received from the global coordinator.
+        """
+    @abstractmethod
+    def update_R_n(self, R_n: CPUArray):
+        """
+        (Hierarchy Only)
+        Update the reserved total flow.
         """
     @abstractmethod
     def solve(self):

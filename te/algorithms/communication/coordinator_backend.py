@@ -1,6 +1,6 @@
 import networkx as nx
 from abc import abstractmethod
-from typing import Tuple, Optional
+from typing import Tuple, Dict, Any
 from .base import CommunicationBackendBase
 from array_utils.cpu.types import *
 from te.algorithms.base import SolverParams, TEObjective
@@ -45,9 +45,12 @@ class CoordinatorBackendBase[P: SolverParams](CommunicationBackendBase[P]):
         """Get the total flow over each edge"""
     
     @abstractmethod
-    def do_network_update(self, epoch: int) -> Tuple[int, CPUArray, Optional[float]]:
+    def do_network_update(self, epoch: int) -> Tuple[int, CPUArray, Dict[str, Any]]:
         """Do network update for a given epoch and return the aggregate"""
     
     @abstractmethod
-    def reconvene_network_updates(self, sharing_mean_1: CPUArray, sharing_mean_2: CPUArray, sharing_dual: CPUArray):
+    def reconvene_network_updates(
+        self, sharing_mean_1: CPUArray, sharing_mean_2: CPUArray,
+        sharing_dual: CPUArray, edge_dual: CPUArray
+    ):
         """Finalize network updates for a single inner ADMM iteration"""

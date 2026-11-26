@@ -12,7 +12,7 @@ from array_utils.cpu.types import *
 from te.algorithms.sub_algorithms.admm import ADMMWrapper
 from te.algorithms.communication import *
 from te.algorithms.sub_algorithms.mlu_backends.base import ControllerMLUSolver, ControllerMLUException
-from .solver_params import PathBasedOnlineTEParameters
+from .solver_params import PathBasedOnlineTEParameters, WorkerUpdateDataKeys
 from te.algorithms.formulations.path_based.solutions import PathBasedSolution
 
 
@@ -57,6 +57,9 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         set_global_precision(self._solver_params.Precision)
         self._skip_loop_check = True
         self._total_flow = 0
+        self._primal_objective = 0
+        self._dual_objective = 0
+        self._lambda_e = cpu_zeros((self.num_edges,))
         self.initialize()
     
     def initialize(self):
@@ -108,8 +111,8 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
             self._mlu_params,
             # The feasibility and optimality tolerances for the inner MLU problem
             # most be tighter!
-            self._problem_description.eval_params.feasibility_tolerance * 0.1,
-            self._problem_description.eval_params.optimality_tolerance * 0.1,
+            self.feasibility_tolerance * 0.1,
+            min(1e-5, self.optimality_tolerance * 0.1),
             self.objective
         )
         self._mlu_solver.rho = self._solver_params.Rho
@@ -117,7 +120,7 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         # Initialize the consensus wrapper
         self._outer_admm_wrapper = ADMMWrapper(
             N, self._solver_params.Rho,
-            adaptive_tau=2, adaptive_mu=5, adaptive_T=3
+            # adaptive_tau=2, adaptive_mu=5, adaptive_T=3
         )
         # Initialize the sharing wrapper
         self._sharing_dual = cpu_zeros((N,))
@@ -144,7 +147,6 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         assert self._mlu_solver is not None
         self._mlu_solver._add_constraints()
     
-    # @record_cpu_runtime('Controller-Update')
     def _update_controller_objective(self):
         assert self._mlu_solver is not None
         self._mlu_solver.update_F_m(
@@ -156,17 +158,28 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         assert self._mlu_solver is not None
         self._mlu_solver._add_objective()
 
-    # @record_return_value('PGD-Runtime')
-    # @record_cpu_runtime('Network-Update')
     def _do_network_update(self, epoch: int):
-        # TODO: Try to make the workers return aggregate flows as well
-        # max_run, self._Y_bar_t = self.backend.do_network_update(epoch)
-        max_run, self._sharing_mean_1, demand = self.backend.do_network_update(epoch)
-        if self.objective == TEObjective.MAX_FLOW:
-            self._total_flow = demand
+        max_run, self._sharing_mean_1, data = self.backend.do_network_update(epoch)
+        self._total_flow = data[WorkerUpdateDataKeys.TOTAL_FLOW]
+        self._dual_objective = data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM]
+        # print(f'\n{data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM]}\n')
+        match self.objective:
+            case TEObjective.MLU:
+                if self._solver_params.ScaleWithCapacity:
+                    self._primal_objective =\
+                        float(np.max(self.number_of_commodities * self._sharing_mean_1))
+                else:
+                    self._primal_objective =\
+                        float(np.max(self.number_of_commodities * self._sharing_mean_1 / self._capacities))    
+            case TEObjective.MAX_FLOW:
+                self._primal_objective = self._total_flow
+                if self._solver_params.ScaleWithCapacity:
+                    self._dual_objective += -np.sum(self._lambda_e)
+                else:
+                    self._dual_objective += -np.dot(self._lambda_e, self._capacities)
+            case _: raise NotImplementedError
         return max_run * 1000
 
-    # @record_cpu_runtime('Sharing-Mean')
     def _update_sharing_mean(self):
         assert self._mlu_solver is not None
 
@@ -176,45 +189,40 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         U_E = self._sharing_dual
         X_BAR_E = self._sharing_mean_1
         F_E = self._get_F()
-        self._sharing_mean_2 = (F_E / K + (ETA/RHO) * (U_E + X_BAR_E)) / (1 + (ETA/RHO))
+        # self._sharing_mean_2 = (F_E / K + (ETA/RHO) * (U_E + X_BAR_E)) / (1 + (ETA/RHO))
+        self._sharing_mean_2 = (F_E + (ETA/RHO) * (U_E + X_BAR_E)) / (K + (ETA/RHO))
 
     def _update_sharing_dual(self):
         assert self._mlu_solver is not None
 
         self._sharing_dual += (self._sharing_mean_1 - self._sharing_mean_2)
 
-    # @record_cpu_runtime('Update-Reconvene')
-    def _reconvene_network_updates(self) -> bool:
+    def _reconvene_network_updates(self):
         self._update_sharing_mean()
         self._update_sharing_dual()
         self.backend.reconvene_network_updates(
             sharing_mean_1=self._sharing_mean_1,
             sharing_mean_2=self._sharing_mean_2,
-            sharing_dual=self._sharing_dual
+            sharing_dual=self._sharing_dual,
+            edge_dual=self._lambda_e
         )
-        return False
-    
-    # @record_cpu_runtime('Update-X-EK-SUM')
+
     def _update_X_ek_sum(self):
         self._X_ek_sum_e = self.number_of_commodities * self._sharing_mean_1
         self._outer_admm_wrapper.record_X_update(self._X_ek_sum_e)
     
-    # @record_cpu_runtime('Update-Re')
     def _update_r_e(self):
         assert self._mlu_solver is not None
 
         self._outer_admm_wrapper.record_Z_update(self._get_Z_value())
         self._outer_admm_wrapper.update_dual_var(True)
+        self._lambda_e = self._mlu_solver.current_lambda
+        print(f'\n{np.sum(self._lambda_e)}')
 
     def close(self):
         self.backend.close()
         if self._mlu_solver is not None:
             self._mlu_solver.close()
-
-    def _outer_inf_bound(self) -> float:
-        if self._solver_params.ScaleWithCapacity:
-            return self.optimality_tolerance
-        return self.unscaled_outer_inf_bound
 
     def _solve_for_tm(self, tm: np.ndarray):
         MODEL_CONTROLLER = self._mlu_solver
@@ -236,15 +244,18 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
                 self._update_controller_objective()
                 MODEL_CONTROLLER.solve()
                 self._update_r_e()
-                # Inner loop infeasibility is usually very small, no need to bother with it!
-                gap = 2*self._outer_admm_wrapper.infeasibility / self._outer_inf_bound()
+                min_obj = min(abs(self._primal_objective), abs(self._dual_objective))
+                if min_obj == 0:
+                    gap = np.inf
+                else:
+                    gap = abs(self._primal_objective - self._dual_objective) / min_obj
 
                 match self.objective:
                     case TEObjective.MLU:
                         if self._solver_params.ScaleWithCapacity:
                             max_util = float(np.max(self.number_of_commodities * self._sharing_mean_1))
                         else:
-                            max_util = float(np.max(self.number_of_commodities * self._sharing_mean_1 / self._capacities)    )    
+                            max_util = float(np.max(self.number_of_commodities * self._sharing_mean_1 / self._capacities))    
                         progress_bar.set_postfix({
                             'Cont. Util.': f'{self._mlu_solver.current_u:.4f}',
                             'Net. Util.': f'{max_util:.4f}',

@@ -123,6 +123,10 @@ class ADMMWrapper:
         assert self._dual_var is not None
         return self._dual_var
     @property
+    def unscaled_dual_var(self) -> CPUArray:
+        assert self._dual_var is not None
+        return self.dual_var * self.step_size
+    @property
     def X(self) -> CPUArray:
         assert self._X is not None
         return self._X
@@ -302,7 +306,8 @@ class ADMMWrapper:
         inf = self._pinf_dict.get(self._iterate)
         if inf is None:
             r = self._get_primal_residual()
-            inf = float(np.linalg.norm(r) / math.sqrt(len(r)))
+            # inf = float(np.linalg.norm(r) / math.sqrt(len(r)))
+            inf = np.max(np.abs(r)) / min(np.max(np.abs(self._Z)), np.max(np.abs(self._X)))
             self._pinf_dict[self._iterate] = inf
         return inf
 
@@ -310,7 +315,8 @@ class ADMMWrapper:
         inf = self._dinf_dict.get(self._iterate)
         if inf is None:
             s = self._get_dual_residual()
-            inf = float(np.linalg.norm(s) / math.sqrt(len(s)))
+            # inf = float(np.linalg.norm(s) / math.sqrt(len(s)))
+            inf = np.max(np.abs(s)) / min(np.max(np.abs(self._Z)), np.max(np.abs(self._Z_old)), np.max(np.abs(self._X)))
             self._dinf_dict[self._iterate] = inf
         return inf
     

@@ -1,5 +1,5 @@
 import networkx as nx
-from typing import Tuple, Callable
+from typing import Tuple, Callable, Dict, Any
 from .base import CommunicationBackendBase
 from array_utils.cpu.types import *
 from te.algorithms.base import SolverParams, TEObjective
@@ -28,17 +28,17 @@ class WorkerBackendBase[P: SolverParams](CommunicationBackendBase[P]):
         self._set_topology = f
     
     @property
-    def do_inner_loop_update(self) -> Callable[[int], Tuple[int, CPUArray]]:
+    def do_inner_loop_update(self) -> Callable[[int], Tuple[int, CPUArray, Dict[str, Any]]]:
         return self._do_inner_loop_update
     @do_inner_loop_update.setter
-    def do_inner_loop_update(self, f: Callable[[int], Tuple[int, CPUArray]]):
+    def do_inner_loop_update(self, f: Callable[[int], Tuple[int, CPUArray, Dict[str, Any]]]):
         self._do_inner_loop_update = f
     
     @property
-    def update_cached_values(self) -> Callable[[CPUArray, CPUArray, CPUArray], None]:
+    def update_cached_values(self) -> Callable[[CPUArray, CPUArray], None]:
         return self._update_cached_values
     @update_cached_values.setter
-    def update_cached_values(self, f: Callable[[CPUArray, CPUArray, CPUArray], None]):
+    def update_cached_values(self, f: Callable[[CPUArray, CPUArray], None]):
         self._update_cached_values = f
     
     @property

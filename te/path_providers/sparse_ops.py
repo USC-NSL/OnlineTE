@@ -270,6 +270,35 @@ def get_path_split_with_capacity(
     return Y_tk
 
 
+@njit(parallel=True, cache=True)
+def get_dual_objective_term(
+    lambda_e: CPUArray,
+    rows: List[np.ndarray],
+    cols: List[np.ndarray],
+    beta: np.ndarray,
+    demands: np.ndarray,
+    max_flow: bool
+) -> float:
+    K = demands.shape[0]
+    terms = np.zeros((K,))
+    for k in prange(K):
+        col = cols[k]
+        row = rows[k]
+        nnz = len(col)
+        d = demands[k]
+        p = beta[k]
+        path_prices = np.zeros((p,))
+        for i in range(nnz):
+            e = row[i]
+            t = col[i]
+            path_prices[t] += lambda_e[e]
+        if max_flow:
+            terms[k] = min(0, 1 + np.min(path_prices)) * d
+        else:
+            terms[k] = np.min(path_prices) * d
+    return np.sum(terms)
+            
+
 def warm_start_jit():
     """
     A trivial function to warm-start all the Numba functions.
@@ -296,67 +325,8 @@ def warm_start_jit():
     path_based_transpose_product_nnz(X_ek, rows, cols, T, D_k, C_e)
     path_based_transpose_vector_product_nnz(X_ek[:, 0], rows, cols, T, D_k, C_e)
     get_path_split_with_capacity(Y_tk, rows, cols, C_e)
+    get_dual_objective_term(C_e, rows, cols, beta, D_k, True)
 
-
-"""
-The following are older implementations with a dense `alpha`.
-At some point, they were used for debugging ...
-"""
-# @njit(paralel=True)
-# def get_initial_total_flow(alpha: np.ndarray, D_k: np.ndarray) -> np.ndarray:
-#     """
-#     Returns the total flow over each edge, when all commodities are
-#     routed evenly on all paths.
-#     """
-#     K, N, T = alpha.shape
-#     output = cpu_zeros((N,))
-#     for k in prange(K):
-#         d_val = D_k[k]/T
-#         for n in prange(N):
-#             acc = 0.0
-#             for t in range(T):
-#                 if alpha[k, n, t]:
-#                     acc += d_val
-#             output[n] += acc
-#     return output
-
-# @njit(parallel=True)
-# def path_based_to_edge_based(Y_tk: np.ndarray, alpha: np.ndarray, D_k: np.ndarray) -> np.ndarray:
-#     """
-#     Efficiently implements `D_k * alpha_k Y_k` for each `k`.
-#     This quickly translates path-based assignments to edge-based.
-#     """
-#     K, N, T = alpha.shape
-#     output = np.zeros((N, K), dtype=Y_tk.dtype)
-    
-#     for k in prange(K):
-#         d_val = D_k[k]
-#         for n in prange(N):
-#             acc = 0.0
-#             for t in range(T):
-#                 if alpha[k, n, t]:
-#                     acc += Y_tk[t, k]
-#             output[n, k] = acc * d_val
-#     return output
-
-# @njit(parallel=True)
-# def path_based_to_edge_based_mean(Y_tk: np.ndarray, alpha: np.ndarray, D_k: np.ndarray) -> np.ndarray:
-#     """
-#     Efficiently implements `D_k * alpha_k Y_k` averaged over all `k`.
-#     This quickly returns the mean edge-based assignment from the path-based assignments.
-#     """
-#     K, N, T = alpha.shape
-#     output = np.zeros((N,), dtype=Y_tk.dtype)
-
-#     for n in prange(N):
-#         for k in prange(K):
-#             d_val = D_k[k]
-#             acc = 0.0
-#             for t in range(T):
-#                 if alpha[k, n, t]:
-#                     acc += Y_tk[t, k]
-#             output[n] += acc * d_val
-#     return output / K
 
 def path_based_to_edge_based_dense(Y_tk: CPUArray, alpha: BooleanCPUArray, D_k: CPUArray) -> CPUArray:
     """
@@ -393,5 +363,6 @@ __all__ = [
     'path_based_eigen_upper_nnz',
     'path_based_power_method',
     'get_path_split_with_capacity',
-    'warm_start_jit'
+    'warm_start_jit',
+    'get_dual_objective_term'
 ]
