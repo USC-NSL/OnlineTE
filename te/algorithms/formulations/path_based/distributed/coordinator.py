@@ -1,17 +1,16 @@
 import time
 import numpy as np
 import asyncio.exceptions
-from typing import Optional
+from typing import Optional, Tuple
 from te.algorithms.base import *
 from te.traffic_models.base import traffic_to_demands
 from utils.exceptions import SolutionInterrupted
-from utils.logging import as_info, as_fail, as_success, as_warning, ShortTQDM, TQDMSpinner
+from utils.logging import as_info, as_success, as_warning, as_fail, TQDMTimer, TQDMSpinner
 from array_utils import set_global_precision
 from array_utils.cpu.types import *
-# TODO: Finish the `SharingWrapper` for the inner loop
-from te.algorithms.sub_algorithms.admm import ADMMWrapper
+from te.algorithms.sub_algorithms.admm import DistributedSharingWrapper, AdaptiveStepSizeParams
 from te.algorithms.communication import *
-from te.algorithms.sub_algorithms.mlu_backends.base import ControllerMLUSolver, ControllerMLUException
+from te.algorithms.sub_algorithms.capacity_qp import CapacityQP, CapacityQPMode
 from .solver_params import PathBasedOnlineTEParameters, WorkerUpdateDataKeys
 from te.algorithms.formulations.path_based.solutions import PathBasedSolution
 
@@ -21,9 +20,7 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         self, 
         problem_description: TEProblemDescription,
         solver_params: PathBasedOnlineTEParameters,
-        node_params: DistributedSolverNodeParams, 
-        mlu_cls: type[ControllerMLUSolver], 
-        mlu_params: SolverParams
+        node_params: DistributedSolverNodeParams
     ) -> None:
         super().__init__(
             problem_description=problem_description,
@@ -31,17 +28,17 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
             node_params=node_params
         )
         # MLU backend solver
-        self._alpha: Optional[float] = None
-        self._mlu_solver_cls: type[ControllerMLUSolver] = mlu_cls
-        self._mlu_params: SolverParams = mlu_params
-        self._mlu_solver: Optional[ControllerMLUSolver] = None
+        self._mlu_solver = CapacityQP(
+            mode=CapacityQPMode.SHARING,
+            rho=solver_params.Rho,
+            num_edges=self.num_edges,
+            num_commodities=self.number_of_commodities,
+            feasibility_tolerance=self.feasibility_tolerance,
+            objective=self.objective,
+            beta=0
+        )
         # Outer ADMM
-        self._X_ek_sum_e: Optional[CPUArray] = None
-        self._outer_admm_wrapper: Optional[ADMMWrapper] = None
-        # Inner ADMM
-        self._sharing_mean_1: Optional[CPUArray] = None
-        self._sharing_mean_2: Optional[CPUArray] = None
-        self._sharing_dual: Optional[CPUArray] = None
+        self._sharing_wrapper: Optional[DistributedSharingWrapper] = None
         # Splits for solution reporting
         self._splits: Optional[CPUArray] = None
         self._solution_cls = PathBasedSolution
@@ -55,11 +52,14 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         self.backend.start()
         # These we call right now, as opposed to doing them under `initialize`
         set_global_precision(self._solver_params.Precision)
-        self._skip_loop_check = True
+        # Housekeeping
         self._total_flow = 0
         self._primal_objective = 0
         self._dual_objective = 0
-        self._lambda_e = cpu_zeros((self.num_edges,))
+        self._load_factor = cpu_zeros((self.num_edges,))
+        # Since this a path-based solver
+        self._skip_loop_check = True
+        # Wait for workers then initialize your state
         self.initialize()
     
     def initialize(self):
@@ -90,198 +90,165 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
 
     @property
     def current_objective(self) -> float:
-        match self.objective:
-            case TEObjective.MLU: return self._mlu_solver.current_u
-            case TEObjective.MAX_FLOW: return self._total_flow
-            case _: raise NotImplementedError
+        return self._primal_objective
 
     @property
     def splits(self) -> CPUArray:
         return self._splits
 
+    def _make_variables(self):
+        pass    
+    def _add_constraints(self):
+        pass
+    def _add_objective(self):
+        pass
+
     def _initialize_variables_and_residuals(self):
-        N = self.number_of_edges
-        # PATHS = self._path_object
-        self._alpha = 1 if self._solver_params.ScaleWithCapacity else np.linalg.norm(self._capacities)**2 / np.sqrt(N)
-        self._mlu_solver = self._mlu_solver_cls(
-            N, 
-            np.ones_like(self._capacities) \
-            if self._solver_params.ScaleWithCapacity else \
-            self._capacities,
-            self._mlu_params,
-            # The feasibility and optimality tolerances for the inner MLU problem
-            # most be tighter!
-            self.feasibility_tolerance * 0.1,
-            min(1e-5, self.optimality_tolerance * 0.1),
-            self.objective
-        )
-        self._mlu_solver.rho = self._solver_params.Rho
-        self._mlu_solver.alpha = self._alpha
+        # Build the capacity QP
+        self._mlu_solver.build()
         # Initialize the consensus wrapper
-        self._outer_admm_wrapper = ADMMWrapper(
-            N, self._solver_params.Rho,
-            # adaptive_tau=2, adaptive_mu=5, adaptive_T=3
+        self._sharing_wrapper = DistributedSharingWrapper(
+            (self.number_of_edges, self.number_of_commodities),
+            self._solver_params.Rho,
+            AdaptiveStepSizeParams(
+                infeasibility_bound=5,
+                multiplicative_factor=2,
+                strike_count=3
+            )
         )
-        # Initialize the sharing wrapper
-        self._sharing_dual = cpu_zeros((N,))
 
     def _get_Z_value(self) -> CPUArray:
         return self._mlu_solver.current_Z
-        
-    def _make_variables(self):
-        assert self._mlu_solver is not None
-        self._mlu_solver._make_variables()
-        
-    def _get_F(self) -> np.ndarray:
-        return self._outer_admm_wrapper.get_X_step_bias()
     
     def _set_X_ek(self):
-        self._X_ek = self.backend.get_X_ek()
-        if self._solver_params.ScaleWithCapacity:
-            # Public assignments and validation use physical flows.
-            self._X_ek *= self._capacities[:, None]
+        self._X_ek = self.backend.get_X_ek() * self._capacities[:, None]
         if self.problem_description.eval_params.solution_dir is not None:
             self._splits = self.backend.get_Y_tk()
-    
-    def _add_constraints(self):
-        assert self._mlu_solver is not None
-        self._mlu_solver._add_constraints()
-    
-    def _update_controller_objective(self):
-        assert self._mlu_solver is not None
-        self._mlu_solver.update_F_m(
-            -self._outer_admm_wrapper.get_Z_step_bias(),
-            self._outer_admm_wrapper.step_size
-        )
-    
-    def _add_objective(self):
-        assert self._mlu_solver is not None
-        self._mlu_solver._add_objective()
 
-    def _do_network_update(self, epoch: int):
-        max_run, self._sharing_mean_1, data = self.backend.do_network_update(epoch)
-        self._total_flow = data[WorkerUpdateDataKeys.TOTAL_FLOW]
-        self._dual_objective = data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM]
-        # print(f'\n{data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM]}\n')
+    def _set_load_factor(self, total_flow: CPUArray):
+        self._load_factor.fill(0)
+        np.divide(1, total_flow, where=total_flow > 0, out=self._load_factor)
+        np.clip(self._load_factor, a_min=0, a_max=1, out=self._load_factor)
+    
+    def _do_coordinator_update(self):
+        MLU = self._mlu_solver
+        SHARING = self._sharing_wrapper
+        # Update `Z_bar`
+        MLU.update_F_m(
+            SHARING.get_Z_step_bias(),
+            SHARING.step_size
+        )
+        # Z-step and its update
+        MLU.solve()
+        SHARING.record_mean_Z_update(next_Z_mean=MLU.current_Z)
+        # Dual update and round finalization
+        SHARING.update_dual_var()
+        SHARING.finalize_round()
+        # Set primal objective
         match self.objective:
             case TEObjective.MLU:
-                if self._solver_params.ScaleWithCapacity:
-                    self._primal_objective =\
-                        float(np.max(self.number_of_commodities * self._sharing_mean_1))
-                else:
-                    self._primal_objective =\
-                        float(np.max(self.number_of_commodities * self._sharing_mean_1 / self._capacities))    
+                total_assignment = self.number_of_commodities * SHARING.X_mean
+                self._primal_objective = float(np.max(total_assignment))
             case TEObjective.MAX_FLOW:
-                self._primal_objective = self._total_flow
-                if self._solver_params.ScaleWithCapacity:
-                    self._dual_objective += -np.sum(self._lambda_e)
-                else:
-                    self._dual_objective += -np.dot(self._lambda_e, self._capacities)
+                self._primal_objective = -self._total_flow / self.number_of_commodities
             case _: raise NotImplementedError
-        return max_run * 1000
 
-    def _update_sharing_mean(self):
-        assert self._mlu_solver is not None
-
-        K = self.number_of_commodities
-        ETA = self._solver_params.Eta
-        RHO = self._outer_admm_wrapper.step_size
-        U_E = self._sharing_dual
-        X_BAR_E = self._sharing_mean_1
-        F_E = self._get_F()
-        # self._sharing_mean_2 = (F_E / K + (ETA/RHO) * (U_E + X_BAR_E)) / (1 + (ETA/RHO))
-        self._sharing_mean_2 = (F_E + (ETA/RHO) * (U_E + X_BAR_E)) / (K + (ETA/RHO))
-
-    def _update_sharing_dual(self):
-        assert self._mlu_solver is not None
-
-        self._sharing_dual += (self._sharing_mean_1 - self._sharing_mean_2)
-
-    def _reconvene_network_updates(self):
-        self._update_sharing_mean()
-        self._update_sharing_dual()
-        self.backend.reconvene_network_updates(
-            sharing_mean_1=self._sharing_mean_1,
-            sharing_mean_2=self._sharing_mean_2,
-            sharing_dual=self._sharing_dual,
-            edge_dual=self._lambda_e
+    def _do_network_update(self):
+        SHARING = self._sharing_wrapper
+        _, X_bar, data = self.backend.do_nested_network_update(
+            sharing_bias=SHARING.get_X_step_bias(),
+            edge_dual=SHARING.unscaled_dual_var,
+            sharing_rho=SHARING.step_size,
+            load_factor=self._load_factor
         )
+        self._total_flow = data[WorkerUpdateDataKeys.TOTAL_FLOW]
+        SHARING.record_mean_X_update(
+            next_X_mean=X_bar,
+            delta_X_frobenius=data[WorkerUpdateDataKeys.NORM_F_DELTA_X]
+        )
+        self._set_load_factor(X_bar * self.number_of_commodities)
+        match self.objective:
+            case TEObjective.MLU:
+                self._dual_objective = data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM]
+            case TEObjective.MAX_FLOW:
+                self._dual_objective = - data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM] - np.sum(SHARING.unscaled_dual_var)
+            case _: raise NotImplementedError
 
-    def _update_X_ek_sum(self):
-        self._X_ek_sum_e = self.number_of_commodities * self._sharing_mean_1
-        self._outer_admm_wrapper.record_X_update(self._X_ek_sum_e)
-    
-    def _update_r_e(self):
-        assert self._mlu_solver is not None
+    def _is_converged(self, gap: float) -> bool:
+        """
+        For MLU, every split is feasible, so the gap alone certifies the
+        objective. For Max-Flow, the routed flow comes from the X iterate,
+        which may exceed capacity, so the (relative) ADMM residuals must
+        also be small.
+        """
+        if not gap < self.optimality_tolerance:
+            return False
+        if self.objective == TEObjective.MAX_FLOW:
+            SHARING = self._sharing_wrapper
+            return SHARING.is_primal_feasible(0, self.feasibility_tolerance) and \
+                SHARING.is_dual_feasible(0, self.optimality_tolerance)
+        return True
 
-        self._outer_admm_wrapper.record_Z_update(self._get_Z_value())
-        self._outer_admm_wrapper.update_dual_var(True)
-        self._lambda_e = self._mlu_solver.current_lambda
-        print(f'\n{np.sum(self._lambda_e)}')
+    def _get_progress_postfix(self, val: float, gap: float, step: float) -> dict:
+        return {
+            'Obj. Val.': f'{val:.4f}',
+            'Obj. Gap': f'{gap*100:.2f}%',
+            'ADMM Penalty.': f'{step:.2f}'
+        }
 
     def close(self):
         self.backend.close()
-        if self._mlu_solver is not None:
-            self._mlu_solver.close()
+
+    def _single_solve_step(self) -> Tuple[float, float, float]:
+        # X-step
+        self._do_network_update()
+        # Z-step
+        self._do_coordinator_update()
+        # Check objective gap
+        p = self._primal_objective
+        d = self._dual_objective
+        if p != 0:
+            gap = abs(d - p) / abs(p)
+        else:
+            gap = np.inf
+        return p, gap, self._sharing_wrapper.step_size
+
+    def _cold_start(self) -> bool:
+        with TQDMSpinner('Cold Start.') as progress_bar:
+            while self.backend.is_alive:
+                val, gap, step = self._single_solve_step()
+                progress_bar.set_postfix(self._get_progress_postfix(val, gap, step))
+                self._tracer.execute_callbacks(self, SolverCallbackType.PostIteration)
+                if (self._is_converged(gap) and progress_bar._pbar.n > 1):
+                    return True
+                progress_bar.update()
+        return False
+
+    def _warm_start(self) -> bool:
+        with TQDMTimer(timeout=self._solver_params.Timeout, desc="Warm Start.") as progress_bar:
+            # self._sharing_wrapper.reset()
+            while self.backend.is_alive and progress_bar.update():
+                val, gap, step = self._single_solve_step()
+                progress_bar.set_postfix(self._get_progress_postfix(val, gap, step))
+                self._tracer.execute_callbacks(self, SolverCallbackType.PostIteration)
+                if (self._is_converged(gap) and progress_bar.counter > 1):
+                    return True
+        return not progress_bar.timed_out
 
     def _solve_for_tm(self, tm: np.ndarray):
-        MODEL_CONTROLLER = self._mlu_solver
-        PARAMS = self._solver_params
-
         try:
-            self._update_controller_objective()
-            MODEL_CONTROLLER.solve()
-            self._update_r_e()
-            progress_bar = ShortTQDM(range(PARAMS.OuterLoopRounds))\
-                if not self.first_solve else TQDMSpinner('Cold Start.')
-            for epoch in progress_bar:
-                for i in reversed(range(PARAMS.InnerLoopRounds)):
-                    self._do_network_update(epoch)
-                    if i > 0 and self._reconvene_network_updates():
-                        break
-                self._reconvene_network_updates()
-                self._update_X_ek_sum()
-                self._update_controller_objective()
-                MODEL_CONTROLLER.solve()
-                self._update_r_e()
-                min_obj = min(abs(self._primal_objective), abs(self._dual_objective))
-                if min_obj == 0:
-                    gap = np.inf
+            if self.first_solve:
+                if self._cold_start():
+                    print(as_success('Cold start finished!'))
                 else:
-                    gap = abs(self._primal_objective - self._dual_objective) / min_obj
-
-                match self.objective:
-                    case TEObjective.MLU:
-                        if self._solver_params.ScaleWithCapacity:
-                            max_util = float(np.max(self.number_of_commodities * self._sharing_mean_1))
-                        else:
-                            max_util = float(np.max(self.number_of_commodities * self._sharing_mean_1 / self._capacities))    
-                        progress_bar.set_postfix({
-                            'Cont. Util.': f'{self._mlu_solver.current_u:.4f}',
-                            'Net. Util.': f'{max_util:.4f}',
-                            'Obj. Gap': f'{gap:.4f}',
-                            'Outer Step.': f'{self._outer_admm_wrapper.step_size:.2f}'
-                        })
-                    case TEObjective.MAX_FLOW:
-                        progress_bar.set_postfix({
-                            'Total Flow.': f'{self._total_flow:.4f}',
-                            'Obj. Gap': f'{gap:.4f}',
-                            'Outer Step.': f'{self._outer_admm_wrapper.step_size:.2f}'
-                        })
-                    case _: raise NotImplementedError
-
-                if gap < self.optimality_tolerance and progress_bar._pbar.n > 1:
-                    progress_bar._pbar.close()
-                    if self.first_solve:
-                        print(as_success("Cold start finished!"))
-                    else:
-                        print(as_success("Crossed the convergance bound. Breaking early ..."))
-                    break
-                progress_bar.update()
+                    print((as_fail('Cold start failed or interrupted!')))
+            else:
+                if self._warm_start():
+                    print(as_success('Warm start finished!'))
+                else:
+                    print((as_warning('Timeout on warm start!')))
             if not self._problem_description.eval_params.skip_checks:
                 self._set_X_ek()
-        except ControllerMLUException as e:
-            raise RuntimeError(as_fail(f'MLU solver failed: {e}'))
         except SolutionInterrupted:
             if not self._problem_description.eval_params.skip_checks:
                 self._set_X_ek()
@@ -297,19 +264,16 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         # Nodes will return `X_bar` which is `sharing_mean_1`
         X_bar = self.backend.update_demands(demands)
 
-        if self._X_ek_sum_e is None:
+        if self._first_solve:
             # On initialization, we are seeing all of this for the first
             # time, so we should initialize the outer ADMM wrapper
-            self._X_ek_sum_e = X_bar * self.number_of_commodities
-            self._outer_admm_wrapper.initialize(self._X_ek_sum_e)
+            self._sharing_wrapper.initialize(X_bar)
         else:
             # On subsequent iterations, only record an X-update
-            self._X_ek_sum_e = X_bar * self.number_of_commodities
-            self._outer_admm_wrapper.record_X_update(self._X_ek_sum_e)
+            self._sharing_wrapper.refresh_mean_X(X_bar)
 
-        # Update _LOCAL_  sharing mean. The switches will report
-        # the other one after an update.
-        self._sharing_mean_2 = cpu_array(X_bar)
+        # Reset the barrier
+        self.backend.reset_barrier()
 
     def _update_objective(self, tm: np.ndarray):
         pass

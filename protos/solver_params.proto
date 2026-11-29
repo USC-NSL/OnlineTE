@@ -16,6 +16,7 @@ message PathBasedOnlineTEParameters {
     optional bool AdjustGamma = 11;
     optional int32 SwitchMaxIterations = 12;
     optional double SwitchOptimalityTolerance = 13;
+    optional double Timeout = 14;
 }
 
 

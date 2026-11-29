@@ -157,7 +157,7 @@ class GurobiPathBasedTE(TELP[GurobiPathBasedSolverParams]):
             total_flow = gurobipy.LinExpr()
             for k in range(K):
                 for t in range(T):
-                    total_flow.addTerms(-1, Y_TK[(t, k)])
+                    total_flow.addTerms(-1/K, Y_TK[(t, k)])
             self._total_flow = total_flow
 
     def _add_objective(self):

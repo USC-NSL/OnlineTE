@@ -1,5 +1,6 @@
 # MLU objective
-objective: MLU
+# objective: MLU
+objective: MAX_FLOW
 # Topolgoy name
 topo_name: Cogentco
 # topo_name: Claranet
@@ -21,7 +22,9 @@ EvaluationParams:
   # Print all output
   verbose: true
   # Write the objective trace for validation
-  trace_out: Cogentco_trace_MLU.txt
+  # trace_out: Cogentco_trace_MLU_uniform.txt
+  trace_out: Cogentco_trace_MAX_FLOW_uniform.txt
+  # trace_out: Cogentco_trace_MLU_gravity.txt
   # trace_out: Claranet_trace_MLU.txt
   # Directory to write the solutions
   solution_dir: solutions

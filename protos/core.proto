@@ -28,6 +28,14 @@ service OnlineTECore {
     // capacity dual variable isn't changed but the dual variable for sharing is
     // changed by the switches.
     rpc UpdateWorkerNode(UpdateMessage) returns (google.protobuf.Empty) {}
+    // A full network update RPC. Makes the code much cleaner, but basically just chains
+    // `DoNetworkUpdate` and `UpdateWorkerNode` for the whole nested loop execution in one
+    // call.
+    // NOTE: This RPC was added specifically after the original submission and during the AE
+    // procedure. It does not implement any new logic and is just for convinience. However,
+    // future versions of OnlineTE will only have to ever use this RPC (as it can be seen
+    // in the `main` branch).
+    rpc DoNestedNetworkUpdate(NestedNetworkUpdateRequest) returns (NetworkUpdateResponse) {}
     // When a new traffic matrix is revealed by the controller, the switches
     // can be informed by this RPC. This is a debugging RPC as in practice,
     // switches independently dictate demands. In our tests, we use this RPC
@@ -81,6 +89,15 @@ message NetworkUpdateRequest {
     int32 epoch = 1;
     // Transaction ID
     int32 xid = 2;
+}
+
+// Concatenated version of `UpdateMessage` and `NetworkUpdateRequest` that
+// can be passed to `DoNestedNetworkUpdate`.
+message NestedNetworkUpdateRequest {
+    SerializedNumpyArrayMessage sharing_bias = 1;
+    SerializedNumpyArrayMessage edge_dual = 2;
+    double sharing_rho = 3;
+    optional SerializedNumpyArrayMessage load_factor = 4;
 }
 
 // Response from switches upon completing the an inner loop iteration.

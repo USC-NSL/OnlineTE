@@ -1,6 +1,6 @@
 import networkx as nx
 from abc import abstractmethod
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Optional
 from .base import CommunicationBackendBase
 from array_utils.cpu.types import *
 from te.algorithms.base import SolverParams, TEObjective
@@ -54,3 +54,33 @@ class CoordinatorBackendBase[P: SolverParams](CommunicationBackendBase[P]):
         sharing_dual: CPUArray, edge_dual: CPUArray
     ):
         """Finalize network updates for a single inner ADMM iteration"""
+
+    @abstractmethod
+    def do_nested_network_update(
+        self,
+        sharing_bias: CPUArray,
+        edge_dual: CPUArray,
+        sharing_rho: float,
+        load_factor: Optional[CPUArray] = None
+    ) -> Tuple[int, CPUArray, Dict[str, float]]:
+        """
+        Do network update for a given epoch.
+        Returns how long the update took (in micro-seconds),
+        the new sharing mean, as well as a dict of arbitrary
+        data.
+
+        Note
+        ----
+        Each worker returns its own dict object. It is _ASSUMED_
+        that we can just sum up the value of each key to create
+        the new values and return a dict object with those values
+        instead.
+        """
+
+    @abstractmethod
+    def reset_barrier(self):
+        """
+        Reset the asynchronous barrier object. We usually call this
+        after a warm-start, as the first set of messages after a warm
+        start often need to be collected synchronously.
+        """

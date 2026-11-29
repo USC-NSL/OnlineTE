@@ -8,146 +8,112 @@ from array_utils.cpu.types import *
 from array_utils.cpu.wrapper import cpu_fill
 from te.algorithms.communication import *
 from te.algorithms.base import TEObjective
-from te.algorithms.sub_algorithms.pgd import do_path_based_maxflow_pgd, do_path_based_nesterov_pgd
+from te.algorithms.sub_algorithms.path_based_pgd import PaddedPathBatch, do_path_based_nesterov_pgd
 from te.path_providers import *
-from te.path_providers.sparse_ops import *
+from te.path_providers.sparse_ops import warm_start_jit
 from utils.logging import as_warning
 from .solver_params import PathBasedOnlineTEParameters, WorkerUpdateDataKeys
 
 
-class DenseSolver:
+class PathBasedPGDSolver:
     def __init__(self,
         demands: CPUArray,
-        alpha_shape: Tuple[int, int, int],
-        alpha_cols: NumbaList,
-        alpha_rows: NumbaList, 
-        beta: IntegerCPUArray,
-        pgd_step: float, pgd_max_iters: int,
-        eta: float,
-        adjust_step_size: bool,
+        path_batch: PaddedPathBatch,
+        pgd_step: float,
+        pgd_iters: int,
         capacities: CPUArray,
-        scale_with_capacity: bool,
         objective: TEObjective,
-        optimality_tolerance: float = 1e-5
+        total_numbar_of_commodities: int,
+        optimality_tolerance: float = 1e-4
     ):
-        self._demands: CPUArray = demands
-        K, N, T = alpha_shape
-        self._alpha_shape = alpha_shape
-        self._alpha_rows = alpha_rows
-        self._alpha_cols = alpha_cols
-        self._beta = beta
-        self._adjust_step_size = adjust_step_size
-        self._pgd_max_iters = pgd_max_iters
-        self._optimality_tolerance = optimality_tolerance
-        self._eta = eta
-        self._scale_with_capacity = scale_with_capacity
-        self._capacities = capacities
+        self._paths = path_batch
+        self._demands: CPUArray = cpu_array(demands)
+        self._pgd_iters = pgd_iters
+        self._capacities = cpu_array(capacities)
         self._objective = objective
+        self._optimality_tolerance = optimality_tolerance
 
         self._pgd_step_0 = pgd_step
-        self._pgd_steps = pgd_step if not adjust_step_size else \
-            cpu_array(pgd_step / path_based_power_method(
-                alpha_rows, alpha_cols, alpha_shape,
-                demands, self.conditional_capacity
-            ))
-
-        self._K = K
-        self._N = N
-        self._T = T
-        self._Y_tk = cpu_zeros((T, K))
+        self._total_numbar_of_commodities = total_numbar_of_commodities
+        self._N = path_batch.num_edges
+        self._Y_tk = cpu_zeros((path_batch.num_paths,))
         self._initialize_splits()
+        self._Y_tk_old = cpu_array(self._Y_tk)
+        self._update_step_sizes()
     
     def _initialize_splits(self):
-        self._Y_tk = get_path_split_with_capacity(
-            self._Y_tk,self._alpha_rows,
-            self._alpha_cols, self._capacities
-        )
+        self._Y_tk = self._paths.initialize_splits(self._capacities, self._objective)
 
-    @property
-    def conditional_capacity(self) -> Optional[CPUArray]:
-        return self._capacities if self._scale_with_capacity else None
+    def _update_step_sizes(self):
+        self._pgd_steps = cpu_array(
+            self._pgd_step_0 / self._paths.estimate_lipschitz(self._demands)
+        )
 
     @property
     def X_ek(self) -> CPUArray:
-        return path_based_to_edge_based_nnz(
-            self._Y_tk, self._alpha_rows, self._alpha_cols,
-            self._N, self._demands,
-            self.conditional_capacity
-        )
-
-    @property
-    def Y_tk(self) -> CPUArray:
-        return self._Y_tk
+        return self._paths.paths_to_edge(self._Y_tk, self._demands)
 
     @property
     def X_bar(self) -> CPUArray:
-        return path_based_to_edge_based_mean_nnz(
-            self._Y_tk, self._alpha_rows, self._alpha_cols,
-            self._N, self._demands,
-            self.conditional_capacity
-        )
+        return self._paths.paths_to_edge_mean(self._Y_tk, self._demands)
+
+    def total_flow(self, load_factor: Optional[CPUArray]) -> float:
+        if load_factor is not None:
+            return self._paths.total_flow(
+                self._paths.capacity_feasible_splits(self._Y_tk, load_factor),
+                self._demands
+            )
+        return self._paths.total_flow(self._Y_tk, self._demands)
 
     @property
-    def total_flow(self) -> float:
-        return np.sum(np.multiply(np.sum(self._Y_tk, axis=0), self._demands))
+    def norm_F_delta_X(self) -> float:
+        return self._paths.assignment_delta_norm_squared(
+            current_splits=self._Y_tk,
+            previous_splits=self._Y_tk_old,
+            demands=self._demands
+        )
 
-    def get_dual_objective_term(self, edge_duals: CPUArray) -> float:
-        return get_dual_objective_term(
-            edge_duals,
-            self._alpha_rows,
-            self._alpha_cols,
-            self._beta,
-            self._demands,
-            self._objective == TEObjective.MAX_FLOW
+    def dual_objective_term(self, edge_duals: CPUArray) -> float:
+        return self._paths.dual_objective_term(
+            edge_duals=edge_duals,
+            demands=self._demands,
+            objective=self._objective,
+            total_num_commodities=self._total_numbar_of_commodities
         )
 
     def set_demands(self, demands: CPUArray):
-        self._demands = demands
-        self._pgd_steps = self._pgd_step_0 if not self._adjust_step_size else \
-            cpu_array(self._pgd_step_0 / path_based_power_method(
-                self._alpha_rows, self._alpha_cols, self._alpha_shape,
-                demands, self.conditional_capacity
-            ))
+        self._demands = cpu_array(demands)
+        self._update_step_sizes()
     
-    def update(self, sharing_bias: CPUArray) -> CPUArray:
-        y_block_old = cpu_array(self._Y_tk)
-        if self._objective == TEObjective.MLU:
-            self._Y_tk = do_path_based_nesterov_pgd(
-                y_block=self._Y_tk,
-                y_block_old=y_block_old,
-                alpha_rows=self._alpha_rows,
-                alpha_cols=self._alpha_cols,
-                sharing_bias=sharing_bias,
-                beta_block=self._beta,
-                demand_block=self._demands,
-                num_edges=self._N,
-                num_paths=self._T,
-                step_sizes=self._pgd_steps,
-                n_iter=self._pgd_max_iters,
-                capacities=self.conditional_capacity
-            )
-        elif self._objective == TEObjective.MAX_FLOW:
-            self._Y_tk = do_path_based_maxflow_pgd(
-                y_block=self._Y_tk,
-                y_block_old=y_block_old,
-                alpha_rows=self._alpha_rows,
-                alpha_cols=self._alpha_cols,
-                sharing_bias=sharing_bias,
-                beta_block=self._beta,
-                demand_block=self._demands,
-                num_edges=self._N,
-                num_paths=self._T,
-                step_sizes=self._pgd_steps,
-                n_iters=self._pgd_max_iters,
-                eta=self._eta,
-                capacities=self.conditional_capacity
-            )
-        else:
-            raise ValueError
-        return path_based_to_edge_based_mean_nnz(
-            self._Y_tk, self._alpha_rows, self._alpha_cols,
-            self._N, self._demands, self.conditional_capacity
+    def update(self, sharing_bias: CPUArray, sharing_rho: float) -> CPUArray:
+        sharing_bias = cpu_array(sharing_bias)
+        match self._objective:
+            case TEObjective.MLU:
+                orthant = False
+                linear_term = self._paths.linear_term(sharing_bias, self._demands)
+            case TEObjective.MAX_FLOW:
+                orthant = True
+                linear_term = self._paths.linear_term(
+                    sharing_bias,
+                    self._demands,
+                    maxflow_shift=1 / (sharing_rho*self._total_numbar_of_commodities)
+                )
+            case _: raise NotImplementedError
+        self._Y_tk = do_path_based_nesterov_pgd(
+            y_block=self._Y_tk,
+            y_block_old=self._Y_tk_old,
+            path_batch=self._paths,
+            linear_term=linear_term,
+            demand_block=self._demands,
+            step_sizes=self._pgd_steps,
+            n_iter=self._pgd_iters,
+            optimality_tolerance=self._optimality_tolerance,
+            orthant=orthant
         )
+        return self._paths.paths_to_edge_mean(self._Y_tk, self._demands)
+
+    def update_Y_tk_old(self):
+        np.copyto(self._Y_tk_old, self._Y_tk)
 
 
 class OnlineTEWorkerNode(DistributedSolverNodeBase):
@@ -166,7 +132,7 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self._sharing_bias_cached: Optional[CPUArray] = None
         self._edge_duals_cached: Optional[CPUArray] = None
 
-        self._dense_solver: Optional[DenseSolver] = None
+        self._pgd_solver: Optional[PathBasedPGDSolver] = None
 
         assert issubclass(
             params.CommunicationBackendCLS, WorkerBackendBase)
@@ -185,6 +151,7 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self.backend.report_chunk = self.report_chunk
         self.backend.report_splits = self.report_splits
         self.backend.update_demands = self.update_demands
+        self.backend.do_nested_update = self.do_nested_update
     
     def run(self):
         self.backend.wait()
@@ -256,52 +223,78 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
                 self._create_local_path_object()
                 # Save it for future use!
                 self._path_object.save(path)
+        
+        # Precision is known by now; keep JIT/cache loading out of the first solve
         warm_start_jit()
+        # Build the path object
+        path_batch = PaddedPathBatch.from_path_provider(
+            provider=self._path_object,
+            capacities=self._capacities,
+            scale_with_capacity=True
+        )
+        # Initialize the bias and edge prices to 0
         self._sharing_bias_cached = cpu_zeros((graph.number_of_edges(),))
         self._edge_duals_cached = cpu_zeros((graph.number_of_edges(),))
-        self._dense_solver = DenseSolver(
+        # Create the PGD solver object
+        self._pgd_solver = PathBasedPGDSolver(
             demands=cpu_fill((self.assigned_commodity_count,), 1),
-            alpha_shape=self._path_object.shape,
-            alpha_cols=NumbaList(self._path_object.cols),
-            alpha_rows=NumbaList(self._path_object.rows),
-            beta=self._path_object.beta,
+            path_batch=path_batch,
             pgd_step=self._solver_params.Gamma,
-            pgd_max_iters=self._solver_params.SwitchMaxIterations,
-            optimality_tolerance=self._solver_params.SwitchOptimalityTolerance,
-            eta=self._solver_params.Eta,
-            adjust_step_size=self._solver_params.AdjustGamma,
+            pgd_iters=self._solver_params.SwitchMaxIterations,
             capacities=self._capacities,
-            scale_with_capacity=self._solver_params.ScaleWithCapacity,
-            objective=self._objective
+            objective=self._objective,
+            optimality_tolerance=self._solver_params.SwitchOptimalityTolerance,
+            total_numbar_of_commodities=self.total_commodity_count,
         )
 
     def do_inner_loop_pgd_update(self, epoch: int) -> Tuple[int, CPUArray, Dict[str, Any]]:
         start = time.perf_counter_ns()
-        mean = self._dense_solver.update(self._sharing_bias_cached)
+        mean = self._pgd_solver.update(self._sharing_bias_cached)
         data = {
             WorkerUpdateDataKeys.TOTAL_FLOW:
-                self._dense_solver.total_flow,
+                self._pgd_solver.total_flow,
             WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM:
-                self._dense_solver.get_dual_objective_term(self._edge_duals_cached)
+                self._pgd_solver.dual_objective_term(self._edge_duals_cached)
         }
         return (time.perf_counter_ns() - start) // 1000, mean, data
 
+    def do_nested_update(
+        self,
+        sharing_bias: CPUArray,
+        edge_dual: CPUArray,
+        sharing_rho: float,
+        load_factor: Optional[CPUArray]
+    ) -> Tuple[int, CPUArray, Dict[str, Any]]:
+        start = time.perf_counter_ns()
+        # X-step
+        PGD = self._pgd_solver
+        mean = PGD.update(sharing_bias, sharing_rho)
+        norm_F_delta_X = PGD.norm_F_delta_X
+        dual_objective = PGD.dual_objective_term(edge_dual)
+        data = {
+            WorkerUpdateDataKeys.NORM_F_DELTA_X: norm_F_delta_X,
+            WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM: dual_objective
+        }
+        if self._objective == TEObjective.MAX_FLOW:
+            data[WorkerUpdateDataKeys.TOTAL_FLOW] = PGD.total_flow
+        return (time.perf_counter_ns() - start) // 1000, mean, data
+    
     def update_cached_values(self, sharing_bias: CPUArray, edge_duals: CPUArray):
         self._sharing_bias_cached = sharing_bias
         self._edge_duals_cached = edge_duals
     
     def report_chunk(self) -> CPUArray:
-        return self._dense_solver.X_ek
+        return self._pgd_solver.X_ek
 
     def report_splits(self) -> CPUArray:
-        return self._dense_solver.Y_tk
+        return self._pgd_solver.Y_tk
     
     def report_aggregate(self) -> CPUArray:
         raise ValueError("This should NOT be used!")
 
     def update_demands(self, demands: CPUArray) -> CPUArray:
-        self._dense_solver.set_demands(demands)
-        return self._dense_solver.X_bar
+        self._pgd_solver.set_demands(demands)
+        return self._pgd_solver.X_bar
 
     def close(self):
         self.backend.close()

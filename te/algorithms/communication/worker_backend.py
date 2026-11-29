@@ -33,6 +33,22 @@ class WorkerBackendBase[P: SolverParams](CommunicationBackendBase[P]):
     @do_inner_loop_update.setter
     def do_inner_loop_update(self, f: Callable[[int], Tuple[int, CPUArray, Dict[str, Any]]]):
         self._do_inner_loop_update = f
+
+    @property
+    def do_nested_update(self) -> Callable[
+        [CPUArray, CPUArray, float, Optional[CPUArray]],
+        Tuple[int, CPUArray, Dict[str, float]]
+    ]:
+        return self._do_nested_update
+    @do_nested_update.setter
+    def do_nested_update(
+        self,
+        f: Callable[
+            [CPUArray, CPUArray, float, Optional[CPUArray]],
+            Tuple[int, CPUArray, Dict[str, float]]
+        ]
+    ):
+        self._do_nested_update = f
     
     @property
     def update_cached_values(self) -> Callable[[CPUArray, CPUArray], None]:
