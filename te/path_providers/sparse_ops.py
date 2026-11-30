@@ -67,7 +67,7 @@ def get_numba_thread_count_per_local_worker() -> int:
     If a code calls this, it MUST have called `set_numba_thread_count_per_local_worker` prior,
     otherwise, it will get an assertion error.
     """
-    count = os.get('NUMBA_NUM_THREADS', te.constants.MAX_NUMBER_OF_SINGLE_HOST_WORKERS)
+    count = os.environ.get('NUMBA_NUM_THREADS', te.constants.MAX_NUMBER_OF_SINGLE_HOST_WORKERS)
     return int(count)
 
 
