@@ -1,5 +1,5 @@
 import networkx as nx
-from typing import Tuple, Callable, Dict, Any
+from typing import Tuple, Callable, Dict, Any, Optional
 from .base import CommunicationBackendBase
 from array_utils.cpu.types import *
 from te.algorithms.base import SolverParams, TEObjective
