@@ -227,6 +227,7 @@ class FilebackedTMGenerator(TMGenerator):
 
 @dataclass(frozen=True)
 class UniformDriftTMGeneratorParams(TMGeneratorParams):
+    """Shift demands by a random value chosen between `delta_max` and `delta_min`"""
     delta_max: float = 1.0
     delta_min: float = 0.0
     initial_tm: np.ndarray = field(default_factory=lambda: np.empty((1,)), metadata={'help': argparse.SUPPRESS})
@@ -241,7 +242,6 @@ class UniformDriftTMGeneratorParams(TMGeneratorParams):
 
 
 class UniformDriftTMGenerator(TMGenerator):
-    """Shift demands by a random value chosen between `delta_max` and `delta_min`"""
     _TYPE = UniformTMGeneratorParams._type
     def __init__(self, params: UniformDriftTMGeneratorParams):
         super().__init__(params)

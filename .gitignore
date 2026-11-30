@@ -64,3 +64,5 @@ presentation/
 build/
 # CMakeFiles dir.
 CMakeFiles/
+
+solutions/
