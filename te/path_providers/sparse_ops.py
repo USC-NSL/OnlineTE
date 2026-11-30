@@ -64,10 +64,9 @@ def set_numba_thread_count_per_local_worker(num_workers: int):
 def get_numba_thread_count_per_local_worker() -> int:
     """
     Get the number of threads available to Numba kernels.
-    If a code calls this, it MUST have called `set_numba_thread_count_per_local_worker` prior,
-    otherwise, it will get an assertion error.
+    Defaults to ALL available cores if not specifically told not to.
     """
-    count = os.environ.get('NUMBA_NUM_THREADS', te.constants.MAX_NUMBER_OF_SINGLE_HOST_WORKERS)
+    count = os.environ.get('NUMBA_NUM_THREADS', te.constants.NUM_PROCS)
     return int(count)
 
 
