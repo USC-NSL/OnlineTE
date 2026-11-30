@@ -7,7 +7,7 @@ from te.traffic_models.base import *
 from utils.logging import as_info, ShortTQDM
 from utils.gurobi_utils import make_model
 from te.path_providers import *
-from te.path_providers.sparse_ops import path_based_to_edge_based_nnz
+from te.path_providers.sparse_ops import paths_to_edge_nnz
 from . import GurobiPathBasedSolverParams
 from te.algorithms.formulations.path_based.solutions import PathBasedSolution
 
@@ -53,7 +53,7 @@ class GurobiPathBasedTE(TELP[GurobiPathBasedSolverParams]):
 
     @property
     def current_objective(self) -> float:
-        return abs(self._objective.getValue())
+        return self._objective.getValue()
 
     @property
     def splits(self) -> np.ndarray:
@@ -69,10 +69,14 @@ class GurobiPathBasedTE(TELP[GurobiPathBasedSolverParams]):
         for k in range(K):
             for t in range(T):
                 Y_TK[t, k] = ASSIGNMENTS[(t, k)].X
-        self._splits = Y_TK
-        self._X_ek = path_based_to_edge_based_nnz(
-            Y_TK, ROWS, COLS, N, DEMANDS
+        self._splits = Y_TK / DEMANDS[None, :]
+        self._X_ek = paths_to_edge_nnz(
+            Y_TK, ROWS, COLS, N, np.ones((N,)), np.ones((K,))
         )
+        if self.objective == TEObjective.MAX_FLOW:
+            self._effective_capacity = self._capacities
+        else:
+            self._effective_capacity = self._capacities * self._utility.X
     
     def _make_variables(self):
         assert self._model is None and self._Y_tk is None

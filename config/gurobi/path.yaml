@@ -23,7 +23,8 @@ EvaluationParams:
   verbose: true
   # Write the objective trace for validation
   # trace_out: Cogentco_trace_MLU_uniform.txt
-  trace_out: Cogentco_trace_MAX_FLOW_uniform.txt
+  # trace_out: Cogentco_trace_MAX_FLOW_uniform.txt
+  trace_out: Cogentco_trace_MAX_FLOW_gravity.txt
   # trace_out: Cogentco_trace_MLU_gravity.txt
   # trace_out: Claranet_trace_MLU.txt
   # Directory to write the solutions
@@ -39,13 +40,13 @@ sampled:
   delta_max: 1
 # We need an initial traffic matrx to begin from. Here, we
 # start from a uniform matrix.
-initial_tm_class: uniform
-initial_tm.uniform:
-  min: 1e-2
-  max: 1
-# initial_tm_class: gravity
-# initial_tm.gravity:
+# initial_tm_class: uniform
+# initial_tm.uniform:
 #   min: 1e-2
+#   max: 1
+initial_tm_class: gravity
+initial_tm.gravity:
+  min: 1e-2
 solver: gurobi
 gurobi:
   SolverParams:

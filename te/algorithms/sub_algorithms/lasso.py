@@ -13,11 +13,15 @@ def soft_thresholding(array: CPUArray, threshold: float) -> CPUArray:
 def sparse_range_lasso(
     X_block: CPUArray, Z_block: CPUArray, L_block: CPUArray,
     X_block_0: CPUArray, NNT: CPUArray, C_block: CPUArray, 
-    gamma: float, epsilon: float, n_iter: int, mask: BooleanCPUArray
+    gamma: float, epsilon: float, max_iter: int, mask: BooleanCPUArray,
+    optimality_tolerance: float
 ) -> Tuple[CPUArray, CPUArray, CPUArray]:
-    for _ in range(n_iter):
+    for _ in range(max_iter):
         X_block = X_block_0 + NNT @ ((C_block + gamma * (Z_block - L_block)) / (1 + gamma) - X_block_0)
         Z_block = soft_thresholding(X_block + L_block, epsilon / gamma)
         Z_block = np.clip(Z_block - np.multiply(Z_block, mask), a_min=0, a_max=None)
-        L_block += (X_block - Z_block)
+        diff = (X_block - Z_block)
+        L_block += diff
+        if np.max(np.abs(diff)) / max(np.max(np.abs(Z_block)), np.max(np.abs(L_block))) < optimality_tolerance:
+            break
     return X_block, Z_block, L_block

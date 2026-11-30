@@ -355,7 +355,8 @@ class NCFlowTrafficMatrixGenerator(TMGenerator):
 @dataclass(frozen=True)
 class GravityTMGeneratorParams(TMGeneratorParams):
     graph: nx.DiGraph = field(default=nx.DiGraph(), metadata={'help': argparse.SUPPRESS})
-    min: float = 0.0
+    min: float = 1e-2
+    max: float = 1
     _type: ClassVar[str] = 'gravity'
 
 
@@ -399,7 +400,7 @@ class GravityTrafficMatrixGenerator(TMGenerator):
                         continue
                     frac = norm_u * in_cap_sum[v] / \
                         (in_total_cap - in_cap_sum[u])
-                    tm[u, v] = max(RNG.normal(frac, frac / 4), PARAMS.min)
+                    tm[u, v] = min(max(RNG.normal(frac, frac / 4), PARAMS.min), PARAMS.max)
 
             np.multiply(tm, PARAMS.scale_factor, out=tm)
             yield tm

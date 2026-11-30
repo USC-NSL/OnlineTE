@@ -1,119 +1,110 @@
+"""
+Simple projection for the edge-based solver.
+This implementation uses Numba. Given that np.argsort is
+technically just single-threaded sort, this implementation
+out-performs pure Numpy.
+"""
+
+
 import numpy as np
-from typing import Optional
-from array_utils.cpu.types import cpu_cast_float
+import te.constants
+from numba import njit, prange
+from array_utils.cpu.types import *
 
 
-def column_wise_project_onto_probability_simplex(x: np.ndarray, upto: Optional[int] = None) -> np.ndarray:
+@njit(parallel=True, cache=True)
+def project_weighted_simplex_batch(
+    V: CPUArray, X0: CPUArray, bias: CPUArray
+) -> CPUArray:
     """
-    Given a vector `x`, project it onto the probability simplex.
-    Optionally accepts the argument `upto`. Any index above or equal to `upto`
-    on the vector will be pinned to zero.
+    Given 2D matrices `V` and `X0` with `K` columns, this solves 
+    exact Euclidean projection of K columns simultaneously onto:
 
-    Source
-    ------
-    See https://gist.github.com/daien/1272551
+        C_k = { lam >= 0 : X0[:, k]^T lam = bias[k] }  for k = 0, ..., K-1.
 
-    Citations
-    ----
-    - Wang, Weiran, and Miguel A. Carreira-Perpinán. 
-      "Projection onto the probability simplex: An efficient algorithm with a simple proof, and an application." 
-      arXiv preprint arXiv:1309.1541 (2013).
+    This is a generalized case of Simplex projection (although not
+    at all a full polyhedral projection which would be too difficult).
+
+    The convex form of the problem being solved is:
+
+        minimize || V - lam ||_F^2
+            s.t. lam >= 0
+                 X0^T lam = bias
     """
-    N, = x.shape
-    if upto is None:
-        upto = N
-    if x.sum() == 1 and np.all(x >= 0) and upto == N:
-        return x
-    u = np.sort(x[:upto])[::-1]
-    cssv = np.cumsum(u)
-    rho: int = np.nonzero(u * np.arange(1, upto+1) > (cssv - 1))[0][-1]
-    theta: float = (cssv[rho] - 1) / cpu_cast_float(rho + 1.0)
-    w = np.clip(x - theta, a_min=0, a_max=None)
-    w[upto:] = 0
-    return w
+    n, K = V.shape
+    Lam = np.zeros((n, K), dtype=np.float64)
 
+    for k in prange(K):
+        r_k = bias[k]
 
-def project_onto_probability_simplex(x: np.ndarray, pinned: Optional[np.ndarray] = None) -> np.ndarray:
-    """
-    Given a 2D array `x`, project each column onto the probability simplex.
-    Optionally, we can accept a vector `pinned`, with a length that matches
-    the number of columns in `x`.
-    For each column `i`, the projection will be done such that entries beyond
-    `x[i]` are pinned to zero.
-    """
-    N, M = x.shape
-    if pinned is not None:
-        mask = np.arange(N)[:, np.newaxis] >= pinned
-        x[mask] = -np.inf
-    u = np.sort(x, axis=0)[::-1]
-    cssv = np.cumsum(u, axis=0)
-    mask = u * np.arange(1, N+1)[:, np.newaxis] > (cssv - 1)
-    rho = np.sum(mask, axis=0) - 1
-    theta = (cssv[rho, np.arange(M)] - 1) / cpu_cast_float(rho + 1.0)
-    w = np.clip(x - theta, a_min=0, a_max=None)
-    return w
+        # Count non-zero entries in X0[:, k] and build breakpoints
+        nz_count = 0
+        for i in range(n):
+            if abs(X0[i, k]) > te.constants.MINIMUM_NORM:
+                nz_count += 1
+            else:
+                v_ik = V[i, k]
+                Lam[i, k] = v_ik if v_ik > 0.0 else 0.0
 
+        if nz_count == 0:
+            continue
 
-def project_onto_probability_orthant(x: np.ndarray, pinned: Optional[np.ndarray] = None) -> np.ndarray:
-    """
-    Project onto the probability orthant (i.e. the volume of the probability simplex).
-    Will leave the point untouched if it is already inside the simplex, or pushes it onto
-    the surface if it is not.
-    """
-    N = x.shape[0]
-    if pinned is not None:
-        mask = np.arange(N)[:, np.newaxis] >= pinned
-        x[mask] = 0
-    x = np.clip(x, a_min=0, a_max=None, out=x)
-    columns_to_project = (x.sum(axis=0) > 1)
-    if not np.any(columns_to_project):
-        return x
-    x[:, columns_to_project] = project_onto_probability_simplex(
-        x[:, columns_to_project], 
-        None if pinned is None else pinned[columns_to_project]
-    )
-    return x
+        b = np.empty(nz_count, dtype=np.float64)
+        x_nz = np.empty(nz_count, dtype=np.float64)
+        v_nz = np.empty(nz_count, dtype=np.float64)
 
+        idx = 0
+        for i in range(n):
+            x_ik = X0[i, k]
+            if abs(x_ik) > te.constants.MINIMUM_NORM:
+                v_ik = V[i, k]
+                b[idx] = v_ik / x_ik
+                x_nz[idx] = x_ik
+                v_nz[idx] = v_ik
+                idx += 1
 
-# A witness implementation known to be correct, taken from 
-# https://gist.github.com/mblondel/6f3b7aaad90606b98f71
-def projection_simplex_sort(v, z=1):
-    n_features = v.shape[0]
-    u = np.sort(v)[::-1]
-    cssv = np.cumsum(u) - z
-    ind = np.arange(n_features) + 1
-    cond = u - cssv / ind > 0
-    rho = ind[cond][-1]
-    theta = cssv[cond][-1] / float(rho)
-    w = np.maximum(v - theta, 0)
-    return w
+        order = np.argsort(b)
 
+        # Initial state as mu -> -inf: only x_i > 0 entries are active
+        A = 0.0
+        B = 0.0
+        for j in range(nz_count):
+            xj = x_nz[j]
+            if xj > 0.0:
+                A += xj * v_nz[j]
+                B += xj * xj
 
-if __name__ == '__main__':
-    import time
-    from array_utils.cpu import *
-    set_cpu_float_precision(SINGLE_PRECISION)
-    N, M = 16, 5000
-    x = np.random.random(size=(N, M))
-    upto = np.random.randint(low=1, high=N, size=(M,))
-    x_dir = project_onto_probability_simplex(x, upto)
-    start = time.perf_counter()
-    x_iter = np.array([column_wise_project_onto_probability_simplex(x[:, i], upto[i]) for i in range(M)]).T
-    print(f"Iter took: {(time.perf_counter() - start)*1000} ms")
-    x_iter_check = np.array([np.pad(column_wise_project_onto_probability_simplex(x[:upto[i], i]), (0, N - upto[i]), mode='constant', constant_values=0) for i in range(M)]).T
-    x_iter_witness = np.array([np.pad(projection_simplex_sort(x[:upto[i], i]), (0, N - upto[i]), mode='constant', constant_values=0) for i in range(M)]).T
-    assert np.allclose(x_iter - x_iter_check, 0)
-    assert np.allclose(x_iter_witness - x_iter_check, 0)
-    start = time.perf_counter()
-    x_dir = project_onto_probability_simplex(x, upto)
-    print(f"Dir took: {(time.perf_counter() - start)*1000} ms")
-    assert np.all(x_iter >= 0) and np.all(x_dir >= 0)
-    assert np.allclose(np.sum(x_iter, axis=0), 1) and np.allclose(np.sum(x_dir, axis=0), 1)
-    assert np.allclose(x_iter, x_dir)
-    for i in range(M):
-        assert np.allclose(x_dir[upto[i]:, i], 0)
-    x_in = np.random.random(size=(N, M))
-    x_in = x_in / np.sum(x_in, axis=0)
-    x_in_res = project_onto_probability_orthant(x_in, upto)
-    x_test = project_onto_probability_orthant(x, upto)
-    assert np.allclose(x_in, x_in_res)
+        # Walk sorted breakpoints until phi(mu) crosses r_k
+        mu_star = 0.0
+        found = False
+        for step in range(nz_count):
+            j = order[step]
+            bj = b[j]
+            phi_bj = A - B * bj
+            if phi_bj <= r_k:
+                if B > te.constants.MINIMUM_NORM:
+                    mu_star = (A - r_k) / B
+                else:
+                    mu_star = bj - 1.0 if step == 0 else 0.5 * (b[order[step - 1]] + bj)
+                found = True
+                break
+
+            xj = x_nz[j]
+            vj = v_nz[j]
+            sgn = 1.0 if xj > 0.0 else -1.0
+            A -= sgn * xj * vj
+            B -= sgn * xj * xj
+
+        if not found:
+            if B > te.constants.MINIMUM_NORM:
+                mu_star = (A - r_k) / B
+            else:
+                mu_star = b[order[nz_count - 1]] + 1.0
+
+        # Write projected column
+        for i in range(n):
+            if abs(X0[i, k]) > te.constants.MINIMUM_NORM:
+                val = V[i, k] - mu_star * X0[i, k]
+                Lam[i, k] = val if val > 0.0 else 0.0
+
+    return Lam

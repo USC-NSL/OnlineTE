@@ -7,7 +7,7 @@ from te.traffic_models.base import *
 from topologies.utils import get_node_in_array, get_node_out_array
 from utils.logging import as_info, ShortTQDM
 from te.path_providers import *
-from te.path_providers.sparse_ops import path_based_to_edge_based_nnz
+from te.path_providers.sparse_ops import paths_to_edge_nnz
 from . import PDLPPathBasedSolverParams
 from utils.pdlp_utils import ConstraintVector, get_pdhg_params, solve_qp_or_scream
 from te.algorithms.formulations.path_based.solutions import PathBasedSolution
@@ -68,7 +68,7 @@ class PDLPPathBasedTE(TELP[PDLPPathBasedSolverParams]):
 
     @property
     def current_objective(self) -> float:
-        return abs(self._last_objective_value)
+        return self._last_objective_value
 
     def _set_solution(self, result: pdlp.SolverResult):
         ROWS = self._path_object.rows
@@ -82,19 +82,23 @@ class PDLPPathBasedTE(TELP[PDLPPathBasedSolverParams]):
             case TEObjective.MAX_FLOW:
                 self._routed_demand_tk = np.reshape(result.primal_solution, shape=(K, T)).T / DEMANDS
             case _: raise NotImplementedError
-        self._X_ek = path_based_to_edge_based_nnz(
-            self._routed_demand_tk, ROWS, COLS, N, DEMANDS
+        self._X_ek = paths_to_edge_nnz(
+            self._routed_demand_tk, ROWS, COLS, N, np.ones((N,)), DEMANDS
         )
+        if self.objective == TEObjective.MAX_FLOW:
+            self._effective_capacity = self._capacities
+        else:
+            self._effective_capacity = self._capacities * self._utility
         self._set_last_objective(result)
         self._set_last_solution(result)
 
     @property
     def splits(self) -> np.ndarray:
-        return self._routed_demand_tk * traffic_to_demands(self._current_TM)
+        return self._routed_demand_tk
     
     def _set_last_objective(self, result: pdlp.SolverResult):
         ls = result.solve_log.solution_stats.convergence_information
-        self._last_objective_value = -ls[0].primal_objective
+        self._last_objective_value = ls[0].primal_objective
 
     def _set_last_solution(self, result: pdlp.SolverResult):
         self._last_solution = pdlp.PrimalAndDualSolution()

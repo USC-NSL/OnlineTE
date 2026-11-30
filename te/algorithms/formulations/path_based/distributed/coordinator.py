@@ -174,27 +174,17 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
                 self._dual_objective = - data[WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM] - np.sum(SHARING.unscaled_dual_var)
             case _: raise NotImplementedError
 
-    def _is_converged(self, gap: float) -> bool:
-        """
-        For MLU, every split is feasible, so the gap alone certifies the
-        objective. For Max-Flow, the routed flow comes from the X iterate,
-        which may exceed capacity, so the (relative) ADMM residuals must
-        also be small.
-        """
-        if not gap < self.optimality_tolerance:
-            return False
-        if self.objective == TEObjective.MAX_FLOW:
-            SHARING = self._sharing_wrapper
-            return SHARING.is_primal_feasible(0, self.feasibility_tolerance) and \
-                SHARING.is_dual_feasible(0, self.optimality_tolerance)
-        return True
-
     def _get_progress_postfix(self, val: float, gap: float, step: float) -> dict:
         return {
             'Obj. Val.': f'{val:.4f}',
             'Obj. Gap': f'{gap*100:.2f}%',
             'ADMM Penalty.': f'{step:.2f}'
         }
+
+    def _set_effective_capacity(self):
+        match self.objective:
+            case TEObjective.MLU: self._effective_capacity = self._capacities * self._primal_objective
+            case TEObjective.MAX_FLOW: self._effective_capacity = self._capacities
 
     def close(self):
         self.backend.close()
@@ -219,19 +209,19 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
                 val, gap, step = self._single_solve_step()
                 progress_bar.set_postfix(self._get_progress_postfix(val, gap, step))
                 self._tracer.execute_callbacks(self, SolverCallbackType.PostIteration)
-                if (self._is_converged(gap) and progress_bar._pbar.n > 1):
+                if (gap < self.optimality_tolerance and progress_bar._pbar.n > 1):
                     return True
                 progress_bar.update()
         return False
 
     def _warm_start(self) -> bool:
         with TQDMTimer(timeout=self._solver_params.Timeout, desc="Warm Start.") as progress_bar:
-            # self._sharing_wrapper.reset()
+            self._sharing_wrapper.reset()
             while self.backend.is_alive and progress_bar.update():
                 val, gap, step = self._single_solve_step()
                 progress_bar.set_postfix(self._get_progress_postfix(val, gap, step))
                 self._tracer.execute_callbacks(self, SolverCallbackType.PostIteration)
-                if (self._is_converged(gap) and progress_bar.counter > 1):
+                if (gap < self.optimality_tolerance and progress_bar.counter > 1):
                     return True
         return not progress_bar.timed_out
 
@@ -249,9 +239,11 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
                     print((as_warning('Timeout on warm start!')))
             if not self._problem_description.eval_params.skip_checks:
                 self._set_X_ek()
+                self._set_effective_capacity()
         except SolutionInterrupted:
             if not self._problem_description.eval_params.skip_checks:
                 self._set_X_ek()
+                self._set_effective_capacity()
         except asyncio.exceptions.CancelledError:
             pass
 

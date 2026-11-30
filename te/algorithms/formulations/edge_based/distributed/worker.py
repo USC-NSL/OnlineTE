@@ -7,7 +7,7 @@ from array_utils.cpu.types import *
 from te.algorithms.communication import *
 from te.algorithms.base import TEObjective
 from topologies.utils import get_adjacency_null_space, get_graph_M_matrix, get_commodity_in_out_mask
-from te.algorithms.sub_algorithms.pgd import do_memory_efficient_pgd
+from te.algorithms.sub_algorithms.edge_based_pgd import do_memory_efficient_pgd
 from te.algorithms.sub_algorithms.lasso import sparse_range_lasso
 from te.algorithms.sub_algorithms.feasible_assignment import get_feasible_flow_assignment
 from te.algorithms.sub_algorithms.cycle_remover import remove_all_cycles
@@ -20,9 +20,9 @@ class DenseSolver:
         N: CPUArray,
         NNT: CPUArray,
         mask: BooleanCPUArray, 
-        pgd_step: float, pgd_max_iters: int = 1000,
-        optimality_tolerance: float = 1e-5,
-        feasibility_tolerance: float = 1e-5
+        pgd_step: float, pgd_iters: int,
+        optimality_tolerance: float,
+        feasibility_tolerance: float
     ):
         self._X_0: CPUArray = X_0
         self._X_ek: CPUArray = cpu_array(X_0)
@@ -31,9 +31,9 @@ class DenseSolver:
         self._mask = mask
         self._lambda_ek = cpu_zeros(mask.shape)
         self._pgd_step = pgd_step
+        self._pgd_iters = pgd_iters
         self._optimality_tolerance = optimality_tolerance
         self._feasibility_tolerance = feasibility_tolerance
-        self._pgd_max_iters = pgd_max_iters
 
     @property
     def X_ek(self) -> CPUArray:
@@ -54,12 +54,10 @@ class DenseSolver:
             x_block=self._X_ek,
             nnt=self._NNT,
             bias=sharing_bias,
-            x_block_0=self._X_0,
             step_size=self._pgd_step, 
-            mask=self._mask,
+            max_iter=self._pgd_iters,
             optimality_tolerance=self._optimality_tolerance,
-            feasibility_tolerance=self._feasibility_tolerance,
-            max_iter=self._pgd_max_iters
+            feasibility_tolerance=self._feasibility_tolerance
         )
         self._X_ek += self._NNT @ (self._lambda_ek - sharing_bias[:, None])
         return np.mean(self._X_ek, axis=1)
@@ -68,7 +66,9 @@ class DenseSolver:
 class SparseSolver:
     def __init__(
         self, X_0: CPUArray, NNT: CPUArray, mask: BooleanCPUArray, 
-        admm_step: float, admm_iters: int, l1_threshold: float
+        admm_step: float, admm_iters: int, l1_threshold: float,
+        optimality_tolerance: float,
+        feasibility_tolerance: float
     ):
         self._X_0 = X_0
         self._NNT = NNT
@@ -79,6 +79,8 @@ class SparseSolver:
         self._X_ek = cpu_array(X_0)
         self._Z_ek = cpu_array(X_0)
         self._L_ek = cpu_zeros(X_0.shape)
+        self._optimality_tolerance = optimality_tolerance
+        self._feasibility_tolerance = feasibility_tolerance
     
     @property
     def X_ek(self) -> CPUArray:
@@ -105,8 +107,9 @@ class SparseSolver:
             C_block=self._get_current_C(sharing_bias),
             gamma=self._admm_step,
             epsilon=self._l1_threshold,
-            n_iter=self._admm_iters,
-            mask=self._mask
+            max_iter=self._admm_iters,
+            mask=self._mask,
+            optimality_tolerance=self._optimality_tolerance
         )
         return np.mean(self._X_ek, axis=1)
 
@@ -189,15 +192,20 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
                 self._NULL_M, self._NNT_M,
                 self._MASK_M, 
                 self._solver_params.Gamma,
-                pgd_max_iters=self._solver_params.SwitchMaxIterations,
-                optimality_tolerance=self._solver_params.SwitchOptimalityTolerance,
-                feasibility_tolerance=self._solver_params.SwitchFeasibilityTolerance
+                self._solver_params.SwitchMaxIterations,
+                self._solver_params.SwitchOptimalityTolerance,
+                self._solver_params.SwitchFeasibilityTolerance
             )
         else:
             self._solver = SparseSolver(
-                X_0=cpu_array(self._PINV_CACHE), NNT=self._NNT_M, mask=self._MASK_M,
-                admm_step=self._solver_params.Gamma, admm_iters=5,
-                l1_threshold=self._solver_params.Beta
+                cpu_array(self._PINV_CACHE),
+                self._NNT_M,
+                self._MASK_M,
+                self._solver_params.Gamma,
+                self._solver_params.SwitchMaxIterations,
+                self._solver_params.Beta,
+                self._solver_params.SwitchOptimalityTolerance,
+                self._solver_params.SwitchFeasibilityTolerance
             )
 
     # TODO: Record the last epoch that we managed to handle ...
@@ -206,7 +214,8 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         means = self._solver.update(self._sharing_bias_cached)
         return (time.perf_counter_ns() - start) // 1000, means, None
 
-    def update_cached_values(self, sharing_bias: CPUArray):
+    def update_cached_values(self, sharing_bias: CPUArray, sharing_dual: CPUArray):
+        # TODO: Sharing dual in this setting is unncessary. Remove it later.
         self._sharing_bias_cached = sharing_bias
     
     def report_chunk(self) -> CPUArray:

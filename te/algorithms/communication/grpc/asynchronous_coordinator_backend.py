@@ -50,17 +50,11 @@ class AsynchronousgRPCCoordinatorBackend[P: SolverParams](CoordinatorBackendBase
         self._worker_stubs: List[Optional[OnlineTECoreStub]] = [None] * self.number_of_workers
         self._event_loop = asyncio.new_event_loop()
         # The partial barrier for asynchronous broadcasts
-        # self._barrier = PartialBarrier[
-        #     Union[core_messages.NetworkUpdateRequest, core_messages.NestedNetworkUpdateRequest],
-        #     core_messages.NetworkUpdateResponse,
-        #     Tuple[int, CPUArray],
-        #     core_messages.UpdateMessage
-        # ](
         self._barrier = PartialBarrier[
             Union[core_messages.NetworkUpdateRequest, core_messages.NestedNetworkUpdateRequest],
             core_messages.NetworkUpdateResponse,
             Tuple[int, CPUArray],
-            # core_messages.UpdateMessage
+            core_messages.UpdateMessage
         ](
             number_of_endpoints=self.number_of_workers,
             min_arrival=rpc_params.BarrierSize,
@@ -242,12 +236,7 @@ class AsynchronousgRPCCoordinatorBackend[P: SolverParams](CoordinatorBackendBase
             sharing_rho=sharing_rho,
             load_factor=array_to_serialized_message(load_factor)
         )
-        # updates = self._barrier.gather(
-        #     message=message,
-        #     node_coroutine=self._stub_nested_net_update,
-        #     store_operation=self._deserialize_update_response
-        # )
-        updates = self._barrier.scatter_gather(
+        updates = self._barrier.gather(
             message=message,
             node_coroutine=self._stub_nested_net_update,
             store_operation=self._deserialize_update_response

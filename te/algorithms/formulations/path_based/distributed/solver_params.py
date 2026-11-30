@@ -1,4 +1,3 @@
-import math
 from typing import Optional, Literal
 from dataclasses import dataclass
 from te.algorithms.base import SolverParams

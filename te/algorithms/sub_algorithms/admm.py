@@ -269,21 +269,16 @@ class ADMMWrapper:
             self._sub_C(self._mul_A(self._X) + self._mul_B(self._Z))
 
     def _record_infeasibilities(self):
-        rho = self.step_size
         r = self._get_primal_residual()
         p_inf = float(np.linalg.norm(r))
-        s, m = self._get_dual_and_momentum_residual()
+        s = self._get_dual_residual()
         d_inf = float(np.linalg.norm(s))
-        m_inf = p_inf**2 / rho + rho * float(np.linalg.norm(m))**2
         self._pinf_list.append(p_inf)
-        self._momentum_inf_list.append(m_inf)
         self._dinf_list.append(d_inf)
 
     def finalize_round(self) -> Optional[float]:
         """
         Finalize the ADMM round.
-        If needed, prepares the step size and momentum terms for the next
-        iteration.
         When the step size is modified, this function will return the
         new value.
         """
@@ -300,21 +295,20 @@ class ADMMWrapper:
     def _get_primal_residual(self) -> CPUArray:
         return self._sub_C(self._mul_A(self._X) + self._mul_B(self._Z))
 
-    def _get_dual_and_momentum_residual(self) -> Tuple[CPUArray, CPUArray]:
-        momentum_residual = self._get_momentum_residual()
+    def _get_dual_residual(self) -> CPUArray:
         dual_residual = self._mul_rho_A_t(self._mul_B(self._Z - self._Z_old))
-        return dual_residual, momentum_residual
+        return dual_residual
 
     @property
     def primal_infeasibility(self) -> float:
         if not self._pinf_list:
-            raise RuntimeError("No ADMM round has been finalized")
+            return np.inf
         return self._pinf_list[-1]
 
     @property
     def dual_infeasibility(self) -> float:
         if not self._dinf_list:
-            raise RuntimeError("No ADMM round has been finalized")
+            return np.inf
         return self._dinf_list[-1]
     
     @property

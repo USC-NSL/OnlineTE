@@ -37,6 +37,7 @@ class PathBasedPGDSolver:
         self._total_numbar_of_commodities = total_numbar_of_commodities
         self._N = path_batch.num_edges
         self._Y_tk = cpu_zeros((path_batch.num_paths,))
+        self._Y_tk_feasible: Optional[CPUArray] = None
         self._initialize_splits()
         self._Y_tk_old = cpu_array(self._Y_tk)
         self._update_step_sizes()
@@ -51,16 +52,26 @@ class PathBasedPGDSolver:
 
     @property
     def X_ek(self) -> CPUArray:
-        return self._paths.paths_to_edge(self._Y_tk, self._demands)
+        return self._paths.paths_to_edge(self.Y_tk, self._demands)
 
     @property
     def X_bar(self) -> CPUArray:
         return self._paths.paths_to_edge_mean(self._Y_tk, self._demands)
 
+    @property
+    def Y_tk(self) -> CPUArray:
+        match self._objective:
+            case TEObjective.MAX_FLOW:
+                if self._Y_tk_feasible is not None:
+                    return self._Y_tk_feasible
+                return self._Y_tk
+            case _: return self._Y_tk
+
     def total_flow(self, load_factor: Optional[CPUArray]) -> float:
         if load_factor is not None:
+            self._Y_tk_feasible = self._paths.capacity_feasible_splits(self._Y_tk_old, load_factor)
             return self._paths.total_flow(
-                self._paths.capacity_feasible_splits(self._Y_tk, load_factor),
+                self._Y_tk_feasible,
                 self._demands
             )
         return self._paths.total_flow(self._Y_tk, self._demands)
@@ -271,12 +282,13 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         mean = PGD.update(sharing_bias, sharing_rho)
         norm_F_delta_X = PGD.norm_F_delta_X
         dual_objective = PGD.dual_objective_term(edge_dual)
+        PGD.update_Y_tk_old()
         data = {
             WorkerUpdateDataKeys.NORM_F_DELTA_X: norm_F_delta_X,
             WorkerUpdateDataKeys.DUAL_OBJECTIVE_TERM: dual_objective
         }
         if self._objective == TEObjective.MAX_FLOW:
-            data[WorkerUpdateDataKeys.TOTAL_FLOW] = PGD.total_flow
+            data[WorkerUpdateDataKeys.TOTAL_FLOW] = PGD.total_flow(load_factor)
         return (time.perf_counter_ns() - start) // 1000, mean, data
     
     def update_cached_values(self, sharing_bias: CPUArray, edge_duals: CPUArray):

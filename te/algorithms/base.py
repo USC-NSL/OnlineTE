@@ -135,29 +135,48 @@ class TECheckResult:
     loop_witness: Optional[Tuple[int, int, int]]
         A commodity that has a loop. If we have one of these, then
         we messed up!
-    congestions: List[Tuple[int, int, int, float, float]]
-        A list of 5-tuples, containing edge index, edge source and
-        edge destination, followed by the amount of routed flow over
-        it and capacity.
-    leaks: List[Tuple[int, int, int, float]]
-        A list of 4-tuples, containing commodity index, source and
-        destination followed by the leaking demand value from the
-        destination.
-    satisfaction: Optional[Tuple[int, int, int, float, float]]
+    congestions: Tuple[float, List[Tuple[int, int, int, float, float]]]
+        First element is the worst over-subscription percentage in
+        the current solution. Second element is a list of 5-tuples,
+        containing edge index, edge source and edge destination,
+        followed by the amount of routed flow over it and capacity.
+    leaks: Tuple[float, List[Tuple[int, int, int, float]]]
+        First element is the ratio of leaking commodities. Second
+        is a list of 4-tuples, containing commodity index, source
+        and destination followed by the leaking demand value from
+        the destination.
+    satisfaction: Tuple[float, List[Tuple[int, int, int, float, float]]]
         A list of 5-tuples, containing commodity index, source and
         destination followed by the routed demand and declared demand
         value.
-    total_routed_flow: float
-        Total routed flow in this solution.
     density: float
         Number of non-zero entries in the edge-based assignment.
     """
     loop_witness: Optional[Tuple[int, int, int]]
-    congestions: List[Tuple[int, int, int, float, float]]
-    leaks: List[Tuple[int, int, int, float]]
-    satisfaction: Optional[Tuple[int, int, int, float, float]]
-    # total_routed_flow: float
+    congestions: Tuple[float, List[Tuple[int, int, int, float, float]]]
+    leaks: Tuple[float, List[Tuple[int, int, int, float]]]
+    satisfaction: Tuple[float, List[Tuple[int, int, int, float, float]]]
     density: float
+
+
+@dataclass(frozen=True)
+class TECcheckSummary(TableDataclass):
+    max_link_congestion_ratio: str
+    demand_leak_ratio: str
+    solution_density: str
+    flow_satisfaction: str
+    loop_witness: str
+
+    @classmethod
+    def from_check_result(cls, res: TECheckResult) -> TECcheckSummary:
+        return TECcheckSummary(
+            max_link_congestion_ratio=f'{res.congestions[0]*100:.2f} %',
+            demand_leak_ratio=f'{res.leaks[0]*100:.2f} %',
+            solution_density=f'{res.density*100:.2f} %',
+            flow_satisfaction=f'{res.satisfaction[0]*100:.2f} %',
+            loop_witness=f'{res.loop_witness[1] is not None}'\
+                if res.loop_witness[0] else '<SKIPPED>'
+        )
 
 
 class SolverCallbackType(str, enum.Enum):
@@ -288,6 +307,16 @@ class TELP[P: SolverParams](ABC):
         self._capacities = np.array([
             c_e for _, _, c_e in self.graph.edges(data='capacity')
         ])
+        self._effective_capacity: Optional[np.ndarray] = None
+        """
+        "Effective Capacity" is the capacity that the current solution is
+        _expected_ to be bounded by.
+        This changes depending on the problem:
+        - For MLU, it is `u * self._capacities` where `u` is the MLU of the
+        final solution.
+        - For MAX_FLOW it is just `self._capacities`.
+        We use this while checking the final solution.
+        """
         self._c_norm = np.linalg.norm(self._capacities) / len(self._capacities)
         self._skip_loop_check: bool = False
         """
@@ -471,7 +500,9 @@ class TELP[P: SolverParams](ABC):
         self._tracer.add_result("objective_trace", (self.current_objective, runtime))
         print(as_info(f"Solved in {str_round(runtime, 3)} seconds. Objective Value: {str_round(self.current_objective, 4)}"))
         if not self._problem_description.eval_params.skip_checks:
-            self._check_results.append(self.check())
+            res = self.check()
+            print(as_info(TECcheckSummary.from_check_result(res)))
+            self._check_results.append(res)
         self._first_solve = False
         self._tracer.execute_callbacks(self, SolverCallbackType.PostTMSolve)
 
@@ -506,40 +537,36 @@ class TELP[P: SolverParams](ABC):
         feasibility_tolerance = eval_params.feasibility_tolerance
         loop_tolerance = eval_params.loop_tolerance
         indexing = self._edge_indexing
+        effective_capacity = self._effective_capacity
+        assert effective_capacity is not None
         is_non_neg, worst_offender = check_non_negativity(assignments, feasibility_tolerance)
         if not is_non_neg:
             print(as_fail(f"Solution has negative assignments. Worst offender is {worst_offender}!"))
         if not self._skip_loop_check:
-            witness = check_loop_free_assignment(
+            witness = (True, check_loop_free_assignment(
                 assignments, graph, loop_tolerance
-            )
+            ))
         else:
-            witness = None
-        if witness is not None:
-            print(as_fail(f"Solution contains a loop for commodity {witness[0]}!"))
+            witness = (False, None)
+        if witness[1] is not None:
+            print(as_fail(f"Solution contains a loop for commodity {witness[1]}!"))
         leaks = check_flow_leaks(
             assignments, graph, commodity_list,
             feasibility_tolerance, indexing
         )
-        if self._problem_description.objective == TEObjective.MLU:
-            satisfaction = check_flow_satisfaction(
-                assignments, graph, commodity_list,
-                feasibility_tolerance, indexing
-            )
-            # MLU is allowed to congest links.
-            congestions = []
-        else:
-            # Max-Flow is allowed to leave demands unsatisfied. 
-            satisfaction = None
-            congestions = check_capacity_constraint(
-                assignments, graph, feasibility_tolerance
-            )
+        satisfaction = check_flow_satisfaction(
+            assignments, graph, commodity_list,
+            feasibility_tolerance, indexing
+        )
+        # Use effective capacity for the capacity constraint check ...
+        congestions = check_capacity_constraint(
+            assignments, graph, effective_capacity, feasibility_tolerance
+        )
         return TECheckResult(
             loop_witness=witness,
             congestions=congestions,
             leaks=leaks,
             satisfaction=satisfaction,
-            # total_routed_flow=total_routed_flow,
             density=np.count_nonzero(
                 np.clip(assignments, a_min=0, a_max=None)
             ) / assignments.size
