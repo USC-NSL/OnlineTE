@@ -41,6 +41,7 @@ class GurobiTE(TELP[GurobiSolverParams]):
         return abs(self._objective.getValue())
 
     def _set_X_ek(self):
+        self.set_current_TM_solve()
         K = self.number_of_commodities
         N = self.number_of_edges
         FLOWS = self._flows

@@ -1,9 +1,7 @@
-# MLU objective
-# objective: MLU
+# Max-Flow objective
 objective: MAX_FLOW
 # Topolgoy name
-topo_name: Cogentco
-# topo_name: Claranet
+topo_name: Kdl
 # Traffic matrix and topology seeds
 tm_seed: 123
 topo_seed: 456
@@ -21,14 +19,7 @@ EvaluationParams:
   scale_factor: 10
   # Print all output
   verbose: true
-  # Write the objective trace for validation
-  # trace_out: Cogentco_trace_MLU_uniform.txt
-  # trace_out: Cogentco_trace_MAX_FLOW_uniform.txt
-  trace_out: Cogentco_trace_MAX_FLOW_gravity.txt
-  # trace_out: Cogentco_trace_MLU_gravity.txt
-  # trace_out: Claranet_trace_MLU.txt
-  # Directory to write the solutions
-  solution_dir: solutions
+  trace_out: Kdl_trace_MAX_FLOW_uniform.txt
 # The `sampled` matrix is a traffic matrix where for each
 # iteration, a selected percent of demands arbitrarily change.
 # In this example, 5 percent of the demands are allowed to
@@ -40,13 +31,10 @@ sampled:
   delta_max: 1
 # We need an initial traffic matrx to begin from. Here, we
 # start from a uniform matrix.
-# initial_tm_class: uniform
-# initial_tm.uniform:
-#   min: 1e-2
-#   max: 1
-initial_tm_class: gravity
-initial_tm.gravity:
+initial_tm_class: uniform
+initial_tm.uniform:
   min: 1e-2
+  max: 1
 solver: gurobi
 gurobi:
   SolverParams:
@@ -59,5 +47,4 @@ gurobi:
     # them, as we have very light checks to make sure if paths make
     # sense given the current topology.
     max_num_paths_per_commodity: 16
-    path_file: paths_Cogentco.pkl
-    # path_file: paths_Claranet.pkl
+    path_file: paths_Kdl.pkl

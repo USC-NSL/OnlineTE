@@ -24,7 +24,13 @@ def get_feasible_flow_assignment(
     by just multiplying the demand vector with the basis.
     """
     M, _ = adjacency_matrix.shape
-    pinv = np.linalg.pinv(adjacency_matrix)
+    # The incidence matrix of a connected graph has rank `M - 1`. NumPy's default
+    # cutoff (`rcond=1e-15`) can keep its zero singular value, which SVD may return
+    # as ~1e-14 depending on the LAPACK build. Inverting it puts ~1e12 entries in
+    # `pinv`, and cancelling them in `pinv[:, s] - pinv[:, d]` leaves flow
+    # conservation errors of ~1e-4 per unit of demand. The smallest true singular
+    # value is many orders of magnitude above `rtol`, so this is safe.
+    pinv = np.linalg.pinv(adjacency_matrix, rtol=1e-10)
     sources, destinations = commodity_source_destination_lists(
         num_nodes=M,
         inclusive_start=commodity_id_start,

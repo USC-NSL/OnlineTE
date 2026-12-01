@@ -19,9 +19,12 @@ def is_eq(target: float, actual: float, feasibility_tol: float):
     return math.isclose(target, actual, abs_tol=feasibility_tol)
 
 
-def check_non_negativity(edge_based_assignment: np.ndarray, feasibility_tolerance: float) -> Tuple[bool, Optional[float]]:
+def check_non_negativity(
+    edge_based_assignment: np.ndarray, capacity: np.ndarray,
+    feasibility_tolerance: float
+) -> Tuple[bool, Optional[float]]:
     """Check if the edge-based assignment is non-negative within a given tolerance"""
-    min_assignment = np.min(edge_based_assignment)
+    min_assignment = np.min(edge_based_assignment/capacity[:, None])
     if (min_assignment >= 0 or abs(min_assignment) < feasibility_tolerance):
         return True, None
     return False, min_assignment

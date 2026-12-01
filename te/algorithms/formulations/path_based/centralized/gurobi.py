@@ -64,6 +64,7 @@ class GurobiPathBasedTE(TELP[GurobiPathBasedSolverParams]):
         return self._splits
 
     def _set_X_ek(self):
+        self.set_current_TM_solve()
         ROWS = self._path_object.rows
         COLS = self._path_object.cols
         K, N, T = self._path_object.shape

@@ -14,6 +14,25 @@ from te.algorithms.sub_algorithms.cycle_remover import remove_all_cycles
 from .solver_params import EdgeBasedOnlineTEParameters
 
 
+def remove_cycles_in_flow_units(
+    graph: nx.DiGraph,
+    assignments: CPUArray,
+    capacities: Optional[CPUArray] = None
+) -> CPUArray:
+    """
+    Remove cycles from an assignment given in solver units.
+
+    With `ScaleWithCapacity`, switches work on `x_ek / c_e`. Cancelling a cycle
+    subtracts the same amount from every edge on it, which only preserves flow
+    conservation in real flow units. So we scale back up first, cancel, and
+    scale down again.
+    """
+    if capacities is None:
+        return remove_all_cycles(graph, assignments)
+    scale = capacities[:, None]
+    return remove_all_cycles(graph, assignments * scale) / scale
+
+
 class DenseSolver:
     """
     The dense PGD solver for the case where no sparsity is needed. This recovers
@@ -236,6 +255,11 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self._CHUNK_LEN = self._K // self._backend.number_of_peers
         self._K_START = self.worker_id * self._CHUNK_LEN
 
+    @property
+    def _flow_scale(self) -> Optional[CPUArray]:
+        """Per-edge factor from solver units back to flow units (`None` when unscaled)"""
+        return self._capacities if self._solver_params.ScaleWithCapacity else None
+
     def set_topology(self, graph: nx.DiGraph):
         self.graph = graph
         self._graph_M = get_graph_M_matrix(
@@ -247,7 +271,7 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self._PINV_CACHE = get_feasible_flow_assignment(
             self._graph_M, self.assigned_commodity_start_id, self.assigned_commodity_end_id
         )
-        self._PINV_CACHE = remove_all_cycles(self._graph, self._PINV_CACHE)
+        self._PINV_CACHE = remove_cycles_in_flow_units(self._graph, self._PINV_CACHE, self._flow_scale)
         self._MASK_M = get_commodity_in_out_mask(
             graph, self.edge_indexing,
             commodity_id_start=self.assigned_commodity_start_id,
@@ -286,8 +310,9 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
         self._sharing_bias_cached = sharing_bias
     
     def report_chunk(self) -> CPUArray:
+        # Cycles are removed from the solver's own iterate (in place), as before
         assignments = self._solver.X_ek
-        assignments = remove_all_cycles(self._graph, assignments)
+        assignments[:] = remove_cycles_in_flow_units(self._graph, assignments, self._flow_scale)
         return assignments
     
     def report_aggregate(self) -> CPUArray:

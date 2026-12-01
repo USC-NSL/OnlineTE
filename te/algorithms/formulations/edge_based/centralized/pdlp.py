@@ -43,6 +43,7 @@ class PDLPTE(TELP[PDLPSolverParams]):
         return abs(self._last_objective_value)
 
     def _set_solution(self, result: pdlp.SolverResult):
+        self.set_current_TM_solve()
         K = self.number_of_commodities
         N = self.number_of_edges
         match self.objective:

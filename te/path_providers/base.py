@@ -85,13 +85,16 @@ class PathProvider:
         np.clip(self.beta, a_min=0, a_max=new_T, out=self.beta)
 
     def drop_path(self, k: int, t: int):
-        """Make path index `t` in-accessible to commodity `k`"""
-        assert self.beta[k] > 1
+        """Remove path index `t` of commodity `k`; later paths shift down by one"""
+        assert 0 <= t < self.beta[k]
+        assert self.beta[k] > 1, 'A commodity must keep at least one path'
         cols = self.cols[k]
         rows = self.rows[k]
         mask = (cols != t)
-        cols = cols[mask]
-        rows = rows[mask]
+        new_cols = cols[mask]
+        new_cols[new_cols > t] -= 1
+        self.cols[k] = np.ascontiguousarray(new_cols, dtype=np.int32)
+        self.rows[k] = np.ascontiguousarray(rows[mask], dtype=np.int32)
         self.beta[k] -= 1
 
     def update_path(self, k: int, t: int, path: List[int]):

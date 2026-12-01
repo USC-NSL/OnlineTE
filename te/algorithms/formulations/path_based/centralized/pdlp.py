@@ -76,6 +76,7 @@ class PDLPPathBasedTE(TELP[PDLPPathBasedSolverParams]):
         return self._last_objective_value
 
     def _set_solution(self, result: pdlp.SolverResult):
+        self.set_current_TM_solve()
         ROWS = self._path_object.rows
         COLS = self._path_object.cols
         K, N, T = self._path_object.shape

@@ -265,7 +265,7 @@ class TETracer:
 
     def get_objective_gap(self, obj: float, index: int) -> float:
         """Relative objective gap `|obj - ref| / |ref|` in percents."""
-        return self.get_objective_gap(obj, index) * 100
+        return self.get_relative_objective_gap(obj, index) * 100
 
     def get_relative_objective_gap(self, obj: float, index: int) -> float:
         """Relative objective gap `|obj - ref| / |ref|` as a fraction."""
@@ -396,6 +396,11 @@ class TELP[P: SolverParams](ABC):
         The objective gap and capacity over-subscription at the beginning of
         a solve. See section A of the appendix.
         """
+        self._last_tm_solve: Optional[float] = None
+        """
+        Timestamp for last TM solve. We use this to separate the overhead of
+        collecting and checking the final solution from solving it.
+        """
 
     @property
     def objective(self) -> TEObjective:
@@ -522,6 +527,9 @@ class TELP[P: SolverParams](ABC):
         """
         return None
 
+    def set_current_TM_solve(self):
+        self._last_tm_solve = time.perf_counter()
+
     def _regret_objective_gap(self) -> float:
         assert self._reference_trace is not None
         return self._reference_trace.get_relative_objective_gap(
@@ -625,7 +633,7 @@ class TELP[P: SolverParams](ABC):
         print(as_info(f"Total demand: {str_round(np.sum(tm), 1)}"))
         t_start = time.perf_counter()
         self._solve_for_tm(tm)
-        runtime = time.perf_counter() - t_start
+        runtime = self._last_tm_solve - t_start
         self._tracer.add_result("objective_trace", (self.current_objective, runtime))
         print(as_info(f"Solved in {str_round(runtime, 3)} seconds. Objective Value: {str_round(self.current_objective, 4)}"))
         if self._regret_enabled:
@@ -683,9 +691,10 @@ class TELP[P: SolverParams](ABC):
         feasibility_tolerance = eval_params.feasibility_tolerance
         loop_tolerance = eval_params.loop_tolerance
         indexing = self._edge_indexing
+        capacity = self._capacities
         effective_capacity = self._effective_capacity
         assert effective_capacity is not None
-        is_non_neg, worst_offender = check_non_negativity(assignments, feasibility_tolerance)
+        is_non_neg, worst_offender = check_non_negativity(assignments, capacity, feasibility_tolerance)
         if not is_non_neg:
             print(as_fail(f"Solution has negative assignments. Worst offender is {worst_offender}!"))
         if not self._skip_loop_check:

@@ -162,6 +162,7 @@ class OnlineTECoordinator(TELP[EdgeBasedOnlineTEParameters], DistributedSolverNo
         parameters have `skip_check=false`, we will be forced to pull this from the
         network as that is the only way to verify that all checks can pass.
         """
+        self.set_current_TM_solve()
         self._X_ek = self.backend.get_X_ek() * self._capacities[:, None]
     
     def _update_controller_objective(self):
