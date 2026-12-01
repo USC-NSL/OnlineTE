@@ -1,0 +1,27 @@
+objective: MLU
+topo_name: Interoute
+tm_seed: 123
+topo_seed: 456
+initial_tm_seed: 789
+EvaluationParams:
+  sequence_length: 5
+  scale_factor: 10
+  verbose: true
+  feasibility_tolerance: 1.0e-05
+  optimality_tolerance: 0.0001
+  loop_tolerance: 0.001
+  skip_checks: true
+  trace_out: Interoute_trace_MLU_gravity.txt
+  solution_dir: solutions/gurobi_interoute_mlu_gravity
+tm_class: sampled
+sampled:
+  sample_rate: 0.05
+  delta_min: -0.1
+  delta_max: 0.1
+initial_tm_class: gravity
+initial_tm.gravity:
+  min: 0.01
+solver: gurobi
+gurobi:
+  SolverParams:
+    Method: BARRIER

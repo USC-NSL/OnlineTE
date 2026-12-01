@@ -1,0 +1,37 @@
+objective: MLU
+topo_name: Interoute
+tm_seed: 123
+topo_seed: 456
+initial_tm_seed: 789
+EvaluationParams:
+  sequence_length: 5
+  scale_factor: 10
+  verbose: true
+  feasibility_tolerance: 0.0001
+  optimality_tolerance: 0.04
+  loop_tolerance: 0.001
+  skip_checks: false
+  trace_reference: Interoute_trace_MLU_gravity.txt
+  trace_out: edge_interoute_mlu_dense.txt
+  solution_dir: solutions/edge_interoute_mlu_dense
+tm_class: sampled
+sampled:
+  sample_rate: 0.05
+  delta_min: -0.1
+  delta_max: 0.1
+initial_tm_class: gravity
+initial_tm.gravity:
+  min: 0.01
+solver: online_te
+online_te:
+  local: true
+  num_workers: 10
+  SolverParams:
+    Precision: double
+    InnerLoopRounds: 10
+    OuterLoopRounds: 200
+    SwitchMaxIterations: 2000
+    ScaleWithCapacity: true
+    SwitchOptimalityTolerance: 1.0e-06
+    SwitchFeasibilityTolerance: 1.0e-06
+    Gamma: 1.0

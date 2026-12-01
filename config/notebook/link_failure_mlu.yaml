@@ -1,0 +1,23 @@
+objective: MLU
+topo_name: Cogentco
+tm_seed: 123
+topo_seed: 456
+initial_tm_seed: 789
+num_failures: 5
+trace_out: null
+EvaluationParams:
+  sequence_length: 10
+  scale_factor: 10
+  trace_reference: Cogentco_trace_MLU_uniform.txt
+tm_class: sampled
+sampled:
+  sample_rate: 0.05
+  delta_min: -1
+  delta_max: 1
+initial_tm_class: uniform
+initial_tm.uniform:
+  min: 0.01
+  max: 1
+SolverParams:
+  NumberOfPathsPerCommodity: 16
+  PathFile: paths_Cogentco.pkl
