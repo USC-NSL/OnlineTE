@@ -3,6 +3,11 @@ from te.algorithms.base import TELP, TESolutionEncoder, traffic_to_commodity
 
 
 class EdgeBasedSolution(TESolutionEncoder):
+    """
+    The solution encoder for the edge-based solvers
+    This just dumps the routed commodity on every edge in a single CSV
+    table.
+    """
     def encode_it(self, lp: TELP, tm: np.ndarray):
         edge_based_assignment = lp.current_assignment
         commodities = traffic_to_commodity(tm)

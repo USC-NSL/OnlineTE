@@ -16,6 +16,10 @@ def sparse_range_lasso(
     gamma: float, epsilon: float, max_iter: int, mask: BooleanCPUArray,
     optimality_tolerance: float
 ) -> Tuple[CPUArray, CPUArray, CPUArray]:
+    """
+    A trivial, ADMM based loop for implementing shrinkage. This handles
+    a QP with a simple L1 norm added to it (with a coefficient `epsilon`).
+    """
     for _ in range(max_iter):
         X_block = X_block_0 + NNT @ ((C_block + gamma * (Z_block - L_block)) / (1 + gamma) - X_block_0)
         Z_block = soft_thresholding(X_block + L_block, epsilon / gamma)

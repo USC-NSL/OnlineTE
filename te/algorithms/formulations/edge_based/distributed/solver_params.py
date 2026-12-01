@@ -38,12 +38,6 @@ class EdgeBasedOnlineTEParameters(SolverParams):
     """Maximum gradient steps per dense switch update; warn if unconverged"""
 
     def __post_init__(self):
-        if self.SwitchMaxIterations <= 0:
-            raise ValueError('SwitchMaxIterations must be positive')
-        if not math.isfinite(self.SwitchFeasibilityTolerance) or self.SwitchFeasibilityTolerance <= 0:
-            raise ValueError('SwitchFeasibilityTolerance must be positive and finite')
-        if not math.isfinite(self.SwitchOptimalityTolerance) or self.SwitchOptimalityTolerance <= 0:
-            raise ValueError('SwitchOptimalityTolerance must be positive and finite')
         if self.Beta is None and not 0 < self.Gamma <= 1:
             raise ValueError('Dense switch Gamma must satisfy 0 < Gamma <= 1')
         if self.Beta is not None:

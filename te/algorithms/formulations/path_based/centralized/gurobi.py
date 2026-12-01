@@ -13,6 +13,10 @@ from te.algorithms.formulations.path_based.solutions import PathBasedSolution
 
 
 class GurobiPathBasedTE(TELP[GurobiPathBasedSolverParams]):
+    """
+    An honest implementation of path-based TE with Gurobi.
+    Scales well enough but cannot warm-start well when using Barrier.
+    """
     def __init__(self, problem_description: TEProblemDescription, solver_params: GurobiPathBasedSolverParams) -> None:
         super().__init__(problem_description, solver_params)
         self._env: Optional[gurobipy.Env] = None

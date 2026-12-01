@@ -80,7 +80,13 @@ class TEEvaluationParams(SolverParams):
     solution_round: Optional[int] = 6
         Round each numerical entry in the solution output to given
         number of digits. Skipped if `None`.
-    
+    plot_regret: bool = False
+        Compute and plot objective and capacity regret. Only applies when
+        the solver has a timeout (`TELP.timeout`) and `trace_reference`
+        is given.
+    regret_plot_path: Optional[str] = None
+        Where to save the regret plot. Shown interactively if `None`.
+
     Notes
     -----
     With a perfect solver, we could just afford to let `loop_tolerance`
@@ -104,6 +110,8 @@ class TEEvaluationParams(SolverParams):
     solution_dir: Optional[str] = None
     solution_can_rewrite: bool = True
     solution_round: Optional[int] = 6
+    plot_regret: bool = False
+    regret_plot_path: Optional[str] = None
 
     def __post_init__(self):
         assert self.optimality_tolerance < 1 and self.optimality_tolerance > 0
@@ -229,9 +237,11 @@ class TETracer:
         return self._traces
 
     def add_callback(self, tpe: SolverCallbackType, cb: Callable):
+        """Add a new callback of a given type"""
         self._callbacks[tpe].append(cb)
     
     def execute_callbacks(self, te: TELP, tpe: SolverCallbackType):
+        """Execute all callbacks of a particular type on a given TE LP"""
         for cb in self._callbacks[tpe]:
             result = cb(te)
             if result is not None:
@@ -239,20 +249,28 @@ class TETracer:
                 self._traces[key].append(output)
 
     def add_result(self, key: str, output: Any):
+        """Add a particular result to a given key for writing to the output"""
         self._traces[key].append(output)
 
     def save(self, path: str):
+        """Save the current trace a JSON file"""
         with open(path, 'w') as f:
             f.write(json.dumps(self._traces, indent=4, cls=JSONEncoder))
 
     @classmethod
     def load(cls, path: str) -> TETracer:
+        """Load a trace from a JSON file"""
         with open(path, 'r') as f:
             return cls(json.loads(f.read()))
 
     def get_objective_gap(self, obj: float, index: int) -> float:
+        """Relative objective gap `|obj - ref| / |ref|` in percents."""
+        return self.get_objective_gap(obj, index) * 100
+
+    def get_relative_objective_gap(self, obj: float, index: int) -> float:
+        """Relative objective gap `|obj - ref| / |ref|` as a fraction."""
         ref = self._traces['objective_trace'][index][0]
-        return abs((obj - ref) / ref) * 100
+        return abs((obj - ref) / ref)
 
 
 @dataclass
@@ -295,18 +313,39 @@ class TELP[P: SolverParams](ABC):
                  solver_params: P, **kwargs):
         super().__init__(**kwargs)
         self._problem_description = problem_description
+        "The full input description of a TE problem and its evaluation requirements"
         self._solver_params = solver_params
+        "The parameters to pass to the TE solver"
         self._graph = problem_description.graph
+        "The topology graph as `nx.DiGraph` instance with capacities noted on edges"
         self._tm_generator = problem_description.tm_generator
+        "The TM generator instance (whether synthetic or real)"
         self._check_results: List[TECheckResult] = []
+        "The results of checking each solved TM until now"
         self._tracer = TETracer()
+        """
+        The TE tracer object keeps information about the runtime performance
+        of an algorithm by executing a series of callabcks and logging the results
+        in given keys. This is very handy for evaluating the hierarchical solver
+        and checking what happens when a link fails.
+        """
         self._current_TM: Optional[np.ndarray] = None
+        """
+        The traffic matrix being solved right now. In practice, the coordinator
+        can never know this. We have it here for logging purposes.
+        """
         self._X_ek: Optional[np.ndarray] = None
+        """
+        The current edge-based assignment. Revealed to the coordinator after the
+        current TM is fully solved and used only for final checks and logging.
+        """
         self._edge_indexing: Dict[Tuple[int, int], int] = \
             get_edge_indexing(self.graph)
+        "Maps the source and destination pair into the index of the edge that connects them"
         self._capacities = np.array([
             c_e for _, _, c_e in self.graph.edges(data='capacity')
         ])
+        "The topology capacity vector"
         self._effective_capacity: Optional[np.ndarray] = None
         """
         "Effective Capacity" is the capacity that the current solution is
@@ -318,6 +357,7 @@ class TELP[P: SolverParams](ABC):
         We use this while checking the final solution.
         """
         self._c_norm = np.linalg.norm(self._capacities) / len(self._capacities)
+        "The normalized L2 norm of the capacity vector"
         self._skip_loop_check: bool = False
         """
         In the path-based setting, we may want to skip our loop check.
@@ -331,26 +371,50 @@ class TELP[P: SolverParams](ABC):
         solvers, and thus, skip loop checking for this reason.
         """
         self._first_solve = True
+        "We use this to track if we are doing the first cold-start or not"
         ref_trace = self._problem_description.eval_params.trace_reference
         self._reference_trace: Optional[TETracer] = \
             None if ref_trace is None else TETracer.load(ref_trace)
+        """
+        For evaluation purposes and for finding the regret, we need a trace
+        as a reference that shows what the optimal objective is. This attribute
+        holds that trace (which can come from Gurobi or PDLP).
+        """
         self._solution_cls: Optional[type[TESolutionEncoder]] = None
+        "The solution class for the current problem"
         self._solution_object: Optional[TESolutionEncoder] = None
+        "The instantiated solution object, called only when the solver is done"
+        # Regret bookkeeping
+        self._tm_index: int = 0
+        "Current TM index for regret book-keeping"
+        self._regret_enabled: bool = False
+        "Whether or not to output regret plots"
+        self._regret_callback_registered: bool = False
+        "Check if a callback has been registered for calculating regret"
+        self._regret_start: Optional[Tuple[float, float]] = None
+        """
+        The objective gap and capacity over-subscription at the beginning of
+        a solve. See section A of the appendix.
+        """
 
     @property
     def objective(self) -> TEObjective:
+        """The TE objective type (MLU/Max-Flow)"""
         return self._problem_description.objective
 
     @property
     def number_of_edges(self) -> int:
+        """Number of edges in the topology (regardless of whether they work)"""
         return self._graph.number_of_edges()
 
     @property
     def number_of_nodes(self) -> int:
+        """Number of nodes in the topology"""
         return self._graph.number_of_nodes()
 
     @property
     def number_of_commodities(self) -> int:
+        """Total number of commodities in the network"""
         m = self.number_of_nodes
         return m * (m - 1)
 
@@ -371,17 +435,21 @@ class TELP[P: SolverParams](ABC):
 
     @property
     def feasibility_tolerance(self) -> float:
+        """Constraint feasibility tolerance"""
         return self._problem_description.eval_params.feasibility_tolerance
     @property
     def optimality_tolerance(self) -> float:
+        """Objective optimality tolerance"""
         return self._problem_description.eval_params.optimality_tolerance
 
     @property
     def unscaled_outer_inf_bound(self) -> float:
+        """Maximum outer infeasibility when capacity scaling is disabled"""
         return self._c_norm**2 / np.sqrt(self.number_of_edges)
 
     @property
     def first_solve(self) -> bool:
+        """If `True`, this is cold-start, else it is a warm-start"""
         return self._first_solve
 
     @property
@@ -439,6 +507,67 @@ class TELP[P: SolverParams](ABC):
     @abstractmethod
     def current_objective(self) -> float:
         """Return **current** objective."""
+
+    @property
+    def timeout(self) -> Optional[float]:
+        """Per-TM solve timeout in seconds, `None` if the solver has none."""
+        return None
+
+    @property
+    def current_capacity_infeasibility(self) -> Optional[float]:
+        """
+        Normalized capacity infeasibility of the **current** iterate:
+        `max_e max(0, F_e / C_e - u) / u`, where `u` is the MLU (fixed to 1 for
+        Max-Flow). `None` if the solver does not support it.
+        """
+        return None
+
+    def _regret_objective_gap(self) -> float:
+        assert self._reference_trace is not None
+        return self._reference_trace.get_relative_objective_gap(
+            self.current_objective, self._tm_index
+        )
+
+    def _regret_capacity_infeasibility(self) -> float:
+        val = self.current_capacity_infeasibility
+        return 0.0 if val is None else float(val)
+
+    def _record_regret_start(self, _: TELP) -> None:
+        """`PostIteration` callback: record `(G_0, C_0)` on a TM's first iteration."""
+        if self._regret_enabled and not self._first_solve and self._regret_start is None:
+            self._regret_start = (
+                self._regret_objective_gap(),
+                self._regret_capacity_infeasibility()
+            )
+        return None
+
+    def _setup_regret(self):
+        eval_params = self._problem_description.eval_params
+        self._regret_enabled = False
+        if not eval_params.plot_regret:
+            return
+        missing = []
+        if self.timeout is None:
+            missing.append('solver has no timeout')
+        if self._reference_trace is None:
+            missing.append('no `trace_reference` given')
+        if missing:
+            print(as_warning(f'`plot_regret` ignored: {", ".join(missing)}.'))
+            return
+        self._regret_enabled = True
+        if not self._regret_callback_registered:
+            self.add_callback(SolverCallbackType.PostIteration, self._record_regret_start)
+            self._regret_callback_registered = True
+
+    def _record_regret_segment(self, runtime: float):
+        T = self.timeout
+        assert T is not None
+        G = self._regret_objective_gap()
+        C = self._regret_capacity_infeasibility()
+        G_0, C_0 = self._regret_start if self._regret_start is not None else (G, C)
+        tau = min(runtime, T)
+        self._tracer.add_result("regret_trace", (tau, G_0, G, C_0, C))
+        self._regret_start = None
 
     def add_callback(self, tpe: SolverCallbackType, cb: Callable[[TELP], Tuple[str, Any]]):
         self._tracer.add_callback(tpe, cb)
@@ -499,6 +628,11 @@ class TELP[P: SolverParams](ABC):
         runtime = time.perf_counter() - t_start
         self._tracer.add_result("objective_trace", (self.current_objective, runtime))
         print(as_info(f"Solved in {str_round(runtime, 3)} seconds. Objective Value: {str_round(self.current_objective, 4)}"))
+        if self._regret_enabled:
+            # The first (cold-start) TM is excluded from regret
+            if not self._first_solve:
+                self._record_regret_segment(runtime)
+            self._regret_start = None
         if not self._problem_description.eval_params.skip_checks:
             res = self.check()
             print(as_info(TECcheckSummary.from_check_result(res)))
@@ -509,11 +643,13 @@ class TELP[P: SolverParams](ABC):
     def solve(self):
         """Solve for each matrix in sequence."""
         self._tracer.execute_callbacks(self, SolverCallbackType.PreSolve)
+        self._setup_regret()
         t_start = time.perf_counter()
         for i, tm in enumerate(self._tm_generator):
             print(as_info(log_subsection_title(
                 f"TM {i+1}/{self._problem_description.eval_params.sequence_length}"
             )))
+            self._tm_index = i
             self._current_TM = tm
             self.solve_for_tm(tm)
             if self._reference_trace is not None:
@@ -525,6 +661,16 @@ class TELP[P: SolverParams](ABC):
                 self._solution_object.dump(self, tm, i)
         self._tracer.add_result("total_solve_time", time.perf_counter() - t_start)
         self._tracer.execute_callbacks(self, SolverCallbackType.PostSolve)
+        if self._regret_enabled:
+            segments = self._tracer.traces.get("regret_trace", [])
+            if len(segments) == 0:
+                print(as_warning('No regret segments recorded (only the cold-start TM was solved).'))
+            else:
+                from te.algorithms.regret import plot_regret
+                plot_regret(
+                    segments, self.timeout, title=self.alg_name,
+                    path=self._problem_description.eval_params.regret_plot_path
+                )
         if self._problem_description.eval_params.trace_out is not None:
             self._tracer.save(self._problem_description.eval_params.trace_out)
 
@@ -574,7 +720,25 @@ class TELP[P: SolverParams](ABC):
 
 
 class TESolutionEncoder(ABC):
+    """
+    This class takes edge/path-based assignments and encodes them into a CSV
+    file for each TM, in a lazy manner.
+    """
     def __init__(self, solution_directory: str, can_overwrite: bool = True, round: Optional[int] = 8):
+        """
+        Initialize the solution object
+
+        Arguments
+        ---------
+        solution_directory: str
+            Path to the directory to write solution objects in
+        can_overwrite: bool = True
+            If `True`, will clear the solution directory if it exists and is non-empty
+        round: Optional[int] = 8
+            To make the output more readable (and smaller), rounds solutions
+            values to 8 digits. If it rounds to 0, slightly negative values
+            will be shown as `-0.0`
+        """
         self._solution_directory = solution_directory
         if os.path.exists(solution_directory) and can_overwrite:
             import shutil
@@ -593,6 +757,11 @@ class TESolutionEncoder(ABC):
         return str(num)
 
     def dump(self, lp: TELP, tm: np.ndarray, tm_iter: int):
+        """
+        Dump the solution of the current TM as it exists in a given `TELP`
+        instance into the solution directory. Note that this can take time,
+        so a TQDM spinner tracks progress.
+        """
         path = os.path.join(self._solution_directory, f'solution_{tm_iter}.csv')
         spinner = TQDMSpinner('Writing Solution')
         with open(path, 'w', newline='', encoding='utf-8') as out:

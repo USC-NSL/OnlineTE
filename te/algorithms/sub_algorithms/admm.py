@@ -6,12 +6,29 @@ from array_utils.cpu.types import *
 
 @dataclass(frozen=True)
 class AdaptiveStepSizeParams:
+    """
+    Parameters to implement residual balancing.
+    
+    Operation
+    ---------
+    - If for `strike_count`, consecuitive iterations, the primal infeasibility is
+      `infeasibility_bound` times larger than the dual infeasibility:
+        - **Multiply** the step size by `multiplicative_factor`
+    - If for `strike_count`, consecuitive iterations, the dial infeasibility is
+      `infeasibility_bound` times larger than the primal infeasibility:
+        - **Divide** the step size by `multiplicative_factor`
+    
+    In both of these cases, the scaled dual variable must be updated accordingly
+    (i.e., it should be scaled _down_ in the first case and scaled _up_ in the
+    other case).
+    """
     infeasibility_bound: float
     multiplicative_factor: float
     strike_count: int
 
 
 class SimpleStepSizeAdapter:
+    """Implements residual balancing for the ADMM step size."""
     def __init__(self, initial_step_size: float, params: Optional[AdaptiveStepSizeParams] = None):
         self._rho = initial_step_size
         self._params = params
@@ -29,6 +46,11 @@ class SimpleStepSizeAdapter:
         return 0
 
     def adapt_step_size(self, p_inf: float, d_inf: float, scaled_dual_var: CPUArray) -> Optional[float]:
+        """
+        Given primal/dual infeasibilities and the **scaled** dual variable, return the
+        new step size and update the dual variable.
+        If no action is needed, return `None`.
+        """
         if self._params is None:
             return
         adapt = self._how_adapt(p_inf, d_inf)
@@ -57,6 +79,7 @@ class SimpleStepSizeAdapter:
                 return self._rho
 
     def reset(self, new_rho: float, scaled_dual_var: CPUArray):
+        """Reset the step size adapter and the scaled dual variable."""
         self._tokens = 0
         self._adapt_direction = 0
         scaled_dual_var *= (self._rho / new_rho)
@@ -552,14 +575,11 @@ class DistributedSharingWrapper:
         return self._X_mean + self._scaled_dual_var
 
     def record_mean_X_update(
-        self, next_X_mean: CPUArray, delta_X_frobenius: float,
-        X_frobenius: Optional[float] = None
+        self, next_X_mean: CPUArray, delta_X_frobenius: float
     ):
         """
-        Record the X update, its squared full-matrix Frobenius change and
-        (optionally) the squared Frobenius norm of the full new `X`. The latter
-        only normalizes the primal residual; without it, the lower bound
-        `K ||mean(X)||^2` is used instead.
+        Record the X update, its squared full-matrix Frobenius change. The latter
+        is needed to calculate the dual infeasibility.
         """
         self._X_mean_old = self._X_mean
         self._X_mean = cpu_array(next_X_mean)

@@ -27,7 +27,6 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
             solver_params=solver_params,
             node_params=node_params
         )
-        # MLU backend solver
         self._mlu_solver = CapacityQP(
             mode=CapacityQPMode.SHARING,
             rho=solver_params.Rho,
@@ -37,32 +36,43 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
             objective=self.objective,
             beta=0
         )
-        # Outer ADMM
+        "The coordinator-side MLU solver which implements the `Z`-step update of ADMM"
         self._sharing_wrapper: Optional[DistributedSharingWrapper] = None
-        # Splits for solution reporting
+        "The sharing wrapper for our nested ADMM solver"
         self._splits: Optional[CPUArray] = None
+        "The current path splits (if gathered from the network)"
         self._solution_cls = PathBasedSolution
-        # Communication backend
+        "The class of solution object for writing the final output as CSV"
         self.backend: CoordinatorBackendBase = \
             node_params.CommunicationBackendCLS[PathBasedOnlineTEParameters](
                 rpc_params=node_params.RPCParams_,
                 solver_params_cls=PathBasedOnlineTEParameters
             )
-        # self.backend.register_signal_handler()
+        "The communication backend object (currently, a gRPC backend)"
         self.backend.start()
         # These we call right now, as opposed to doing them under `initialize`
         set_global_precision(self._solver_params.Precision)
         # Housekeeping
         self._total_flow = 0
+        "Current routed total flow"
         self._primal_objective = 0
+        "Current (feasible) primal objective value"
         self._dual_objective = 0
+        "Current (feasible) dual objective value"
         self._load_factor = cpu_zeros((self.num_edges,))
+        "The overload factor on each edge"
         # Since this a path-based solver
         self._skip_loop_check = True
         # Wait for workers then initialize your state
         self.initialize()
     
     def initialize(self):
+        """
+        Initialize the communication backend and wait for all worker nodes
+        to become reachable. Then:
+        - Broadcast the topology info and solver parameters
+        - Initialize local variables and ADMM states
+        """
         print(as_info("Waiting for workers to become reachable"))
         counter = 0
         while self.backend.is_alive and len(unreachables := self.are_all_workers_reachable()) > 0:
@@ -93,7 +103,26 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         return self._primal_objective
 
     @property
+    def timeout(self) -> Optional[float]:
+        return self._solver_params.Timeout
+
+    @property
+    def current_capacity_infeasibility(self) -> Optional[float]:
+        """
+        `max_e max(0, F_e/C_e - u) / u` with `u` from the capacity QP (1 for Max-Flow),
+        i.e. the worst relative over-subscription w.r.t. the effective capacity `u * C`.
+        This is used for calculating regret.
+        """
+        if self._sharing_wrapper is None or not self._mlu_solver.is_solved:
+            return None
+        # `N * X_mean` is the capacity-normalized edge load `F / C`
+        load = self.number_of_commodities * self._sharing_wrapper.X_mean
+        u = max(self._mlu_solver.current_u, self.problem_description.eval_params.float_resolution)
+        return float(max(0.0, np.max(load - u)) / u)
+
+    @property
     def splits(self) -> CPUArray:
+        "The current path splits"
         return self._splits
 
     def _make_variables(self):
@@ -121,16 +150,41 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
         return self._mlu_solver.current_Z
     
     def _set_X_ek(self):
+        """
+        Pull the edge-based assignment from the network into a single array after
+        removing capacity scaling. In this setting, it also receives the path
+        splits as well.
+
+        Warning
+        -------
+        On a distributed solver, this may have to move multiple GB of data, so it
+        can take very long and eat a lot of memory. Note that anytime the evaluation
+        parameters have `skip_check=false`, we will be forced to pull this from the
+        network as that is the only way to verify that all checks can pass.
+        """
         self._X_ek = self.backend.get_X_ek() * self._capacities[:, None]
         if self.problem_description.eval_params.solution_dir is not None:
             self._splits = self.backend.get_Y_tk()
 
     def _set_load_factor(self, total_flow: CPUArray):
+        """
+        Given a (possibly) capacity-infeasible total flow routing on all
+        edges, this calculates teh oversubscription ratio on each link.
+        This is only relevant to Max-Flow problems, as in MLU, we already
+        know the answer.
+        """
         self._load_factor.fill(0)
         np.divide(1, total_flow, where=total_flow > 0, out=self._load_factor)
         np.clip(self._load_factor, a_min=0, a_max=1, out=self._load_factor)
     
     def _do_coordinator_update(self):
+        """
+        A full coordinator update for our nested solver. This involves:
+        - Doing an outer `Z`-step solve from the gathered means from
+          the switches (Eq.4 of the appendix)
+        - Doing an outer dual update (Eq.5 of the appendix)
+        - Updating primal objective for house-keeping
+        """
         MLU = self._mlu_solver
         SHARING = self._sharing_wrapper
         # Update `Z_bar`
@@ -154,6 +208,12 @@ class OnlineTECoordinator(TELP[PathBasedOnlineTEParameters], DistributedSolverNo
             case _: raise NotImplementedError
 
     def _do_network_update(self):
+        """
+        A full nested switch-side update.
+        - Do multiple rounds of Eq.6/7/8 of the appendix
+        - Update the outer loop infeasibility and total flow
+        - Update the dual objective for house-keeping
+        """
         SHARING = self._sharing_wrapper
         _, X_bar, data = self.backend.do_nested_network_update(
             sharing_bias=SHARING.get_X_step_bias(),

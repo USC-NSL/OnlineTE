@@ -1,17 +1,26 @@
 import numpy as np
 import networkx as nx
-from typing import List, Dict
+from typing import List
 from te.traffic_models.base import Commodity
-# Assume 'A' is the n x K assignment matrix
-# 'edges' is a list of tuples where edges[e] = (u, v)
-# 'demands' is a list of tuples where demands[k] = (source, destination)
 
-def count_all_demand_paths(graph: nx.DiGraph, assignment: np.ndarray, demands: List[Commodity]):
+
+def count_all_demand_paths(
+    graph: nx.DiGraph, assignment: np.ndarray, demands: List[Commodity]
+) -> List[int]:
+    """
+    A very trivial dynamic program that returns the number of paths used by
+    each commodity by looking at the edge-based assignment matrix.
+
+    Notes
+    -----
+    This is _VERY_ slow. It is only for logging, so we never bothered to
+    optimize it.
+    """
     n, K = assignment.shape
     m = graph.number_of_nodes()
     edges = list(graph.edges)
     assert len(demands) == K
-    path_counts = [0] * K
+    path_counts: List[int] = [0] * K
     
     for k, commodity in enumerate(demands):
         s =  commodity.source

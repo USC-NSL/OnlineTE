@@ -3,6 +3,11 @@ from te.algorithms.base import TELP, TESolutionEncoder, traffic_to_commodity
 
 
 class PathBasedSolution(TESolutionEncoder):
+    """
+    The solution encoder for the path-based solvers
+    This just dumps the routed splits on every path in a single CSV
+    table.
+    """
     def encode_it(self, lp: TELP, tm: np.ndarray):
         assert hasattr(lp, 'splits')
         splits = lp.splits

@@ -11,6 +11,12 @@ from te.algorithms.formulations.edge_based.solutions import EdgeBasedSolution
 
 
 class PDLPTE(TELP[PDLPSolverParams]):
+    """
+    An honest edge-based TE implementation with PDLP.
+    This is superior to Gurobi in terms of warm-start capabilities and model
+    build/update time, and is pretty much the only choice for very large
+    topologies (that said, for KDL, it still takes hours to run).
+    """
     def __init__(self, problem_description: TEProblemDescription, solver_params: PDLPSolverParams) -> None:
         super().__init__(problem_description, solver_params)
         self._lp: Optional[pdlp.QuadraticProgram] = None

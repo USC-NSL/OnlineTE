@@ -5,8 +5,11 @@ from te.algorithms.base import Commodity
 from array_utils.cpu.types import *
 
 
-def get_average_stretch(commodity_list: List[Commodity], edge_based_assignment: CPUArray, 
-                        graph: nx.DiGraph) -> CPUArray:
+def get_average_stretch(
+    commodity_list: List[Commodity], edge_based_assignment: CPUArray, 
+    graph: nx.DiGraph) -> CPUArray:
+    """
+    """
     stretch = []
     aggregate = edge_based_assignment.sum(axis=0)
     shortest_path_lens: Dict[int, Dict[int, int]] = dict(nx.shortest_path_length(graph))

@@ -23,6 +23,9 @@ class CapacityQPMode(StrEnum):
 
 
 class CapacityQP:
+    """
+    A simple QP that allocates total flows within a given capacity.
+    """
     def __init__(self,
         mode: CapacityQPMode,
         rho: float,

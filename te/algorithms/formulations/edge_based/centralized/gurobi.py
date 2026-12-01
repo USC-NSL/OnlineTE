@@ -14,7 +14,7 @@ from te.algorithms.formulations.edge_based.solutions import EdgeBasedSolution
 
 class GurobiTE(TELP[GurobiSolverParams]):
     """
-    An honest implementation of edge-based MLU with Gurobi.
+    An honest implementation of edge-based TE with Gurobi.
     Becomes too sluggish for very large topologies, but solutions look very nice.
     """
     def __init__(self, problem_description: TEProblemDescription, solver_params: GurobiSolverParams) -> None:

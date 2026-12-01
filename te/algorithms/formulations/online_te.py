@@ -29,18 +29,36 @@ class OnlineTESolverDescription:
     of a solver and see how it works.
     """
     AlgorithmParams: SolverParams
+    """The solver parameters to pass directly to the solver class"""
     MasterCLS: type[TELP]
+    """The coordinator class"""
     MasterBackendCLS: type[CommunicationBackendBase]
+    """The communication backend class"""
     MasterRPCParams: RPCParams
+    """
+    The RPC parameters to pass to the constructor of `MasterBackendCLS`
+    to create an instance of a coordinator communication backend.
+    """
     WorkerCLS: type[DistributedSolverNodeBase]
+    """The class for the worker node"""
     WorkerBackendCLS: type[CommunicationBackendBase]
+    """The class for the worker node"""
     WorkerRPCParamList: List[RPCParams]
+    """
+    The RPC parameters to pass to the constructor of `WorkerBackendCLS`
+    to create an instance of a worker communication backend.
+    """
 
 
 def online_te_parser(
     name: str,
     solver_param_cls: type[SolverParams]
 ) -> jsonargparse.ArgumentParser:
+    """
+    Main parser for `OnlineTE`. Attaches the parser for the solver parameters,
+    the RPC information (i.e., gRPC endpoints) and parameters to pass to the
+    communication backend (e.g., whether or not asynchrony is used).
+    """
     parser = jsonargparse.ArgumentParser(name)
     parser.add_class_arguments(solver_param_cls, 'SolverParams', help='Algorithm parameters')
     single_controller_topology_address_parser(parser)
@@ -54,6 +72,11 @@ def parse_online_te_config(
     coordinator_cls: type[TELP],
     worker_cls: type[DistributedSolverNodeBase]
 ) -> OnlineTESolverDescription:
+    """
+    Parses a loaded instance of `online_te_parser` and returns an instance of
+    `OnlineTESolverDescription` which holds all the data to build the solver
+    object, besides the problems description and inputs.
+    """
     solver_params = solver_param_cls.make_from_args(args.SolverParams)
     master_addr, worker_addr_list = parse_single_controller_topology_address_parser(args)
     comm_backend_description = parse_communication_backend_params(master_addr, worker_addr_list, args)
@@ -73,6 +96,12 @@ def spawn_online_te_solver(
     solver: OnlineTESolverDescription,
     is_local: bool = False
 ) -> Optional[TETracer]:
+    """
+    Given a problem description and a solver description, spawn a local or remote
+    instance to solve the given TE problem.
+    Optionally returns the TE trace object which details the solve time, the objective
+    value and the build times.
+    """
     def _spawn_online_te_solver() -> Optional[TETracer]:
         print(as_info(
             f'Using master node communication backend `{solver.MasterBackendCLS.backend_name()}` with parameters:\n'+

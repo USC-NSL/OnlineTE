@@ -16,6 +16,12 @@ from .solver_params import PathBasedOnlineTEParameters, WorkerUpdateDataKeys
 
 
 class PathBasedPGDSolver:
+    """
+    The path-based PGD solver. Uses sparse matrix operations via Numba
+    to speed up calculations with the `alpha_k` matrix.
+    See section C.1 of the appendix for the mathematical description
+    of this solver.
+    """
     def __init__(self,
         demands: CPUArray,
         path_batch: PaddedPathBatch,
@@ -26,6 +32,33 @@ class PathBasedPGDSolver:
         total_numbar_of_commodities: int,
         optimality_tolerance: float = 1e-4
     ):
+        """
+        Create an instance of the path-based PGD solver.
+
+        Argumetns
+        ---------
+        demands: np.ndarray
+            The current demands sensed from the network
+        path_batch: PaddedPathBatch
+            Instance of `PaddedPathBatch` for sparse matrix operations
+        pgd_step: float
+            PGD step size. When `AdjustGamma` is set to True on the solver
+            parameters, we automatically calculate the Lipschitz constants
+            for the PGD solve. For this particular setting, this parameter
+            can be safely passed as just 1.
+        pgd_iters: int
+            Maximum number of switch-side iterations.
+        capacities: np.ndarray
+            The capacity vector of the topology
+        objective: TEObjective
+            The objective type. The MLU and Max-Flow path-based solvers
+            defer significanty in implementation
+        total_numbar_of_commodities: int
+            Total number of commodities across the whole network. Needed
+            for the normalization factor of Max-Flow objective
+        optimality_tolerance: float
+            Switch-side optimality tolerance (must be rather tight, like `1e-4`)
+        """
         self._paths = path_batch
         self._demands: CPUArray = cpu_array(demands)
         self._pgd_iters = pgd_iters

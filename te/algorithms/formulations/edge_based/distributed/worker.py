@@ -15,6 +15,11 @@ from .solver_params import EdgeBasedOnlineTEParameters
 
 
 class DenseSolver:
+    """
+    The dense PGD solver for the case where no sparsity is needed. This recovers
+    the true optimal solution when all paths can be used.
+    The problem being solved here is described in section B.4 of the appendix.
+    """
     def __init__(self,
         X_0: CPUArray,
         N: CPUArray,
@@ -24,6 +29,34 @@ class DenseSolver:
         optimality_tolerance: float,
         feasibility_tolerance: float
     ):
+        """
+        Create an instance of the dense PGD solver. See sections B.3 and B.4 of the
+        appendix for how this solver works mathematically speaking.
+        
+        Arguments
+        ---------
+        X_0: np.ndarray
+            Initial demand-feasible solution.
+            We _expect_ that this is a least-squares solution.
+        N: np.ndarray
+            Kernel of the topology matrix, provided by the coordinator.
+        NNT: np.ndarray
+            The product `N @ N.T`, for simplicity given as input.
+        mask: np.ndarray
+            A boolean valued array that marks which edges flow into a
+            source node and flow out of a destination node. These edges
+            must be pushed to 0 to prevent demand leaks or loops.
+        pgd_step: float
+            PGD step size. Since `N` is orthonormal, the Lipschitz constant
+            is always 1, thus this step size can always be chosen as 1 without
+            any issues.
+        pgd_iters: int
+            Maximum number of switch-side iterations.
+        optimality_tolerance: float
+            Switch-side optimality tolerance (must be rather tight, like `1e-6`)
+        feasibility_tolerance: float
+            Switch-side feasibility tolerance (must also be rather right, like `1e-5`)
+        """
         self._X_0: CPUArray = X_0
         self._X_ek: CPUArray = cpu_array(X_0)
         self._N = N
@@ -64,12 +97,47 @@ class DenseSolver:
 
 
 class SparseSolver:
+    """
+    The sparse shrinkage solver for the case where sparsity is needed.
+    The problem being solved here is described in section B.5 of the appendix.
+    """
     def __init__(
         self, X_0: CPUArray, NNT: CPUArray, mask: BooleanCPUArray, 
         admm_step: float, admm_iters: int, l1_threshold: float,
         optimality_tolerance: float,
         feasibility_tolerance: float
     ):
+        """
+        Create an instance of the dense PGD solver. See sections B.3 and B.4 of the
+        appendix for how this solver works mathematically speaking.
+        
+        Arguments
+        ---------
+        X_0: np.ndarray
+            Initial demand-feasible solution.
+            We _expect_ that this is a least-squares solution.
+        N: np.ndarray
+            Kernel of the topology matrix, provided by the coordinator.
+        NNT: np.ndarray
+            The product `N @ N.T`, for simplicity given as input.
+        mask: np.ndarray
+            A boolean valued array that marks which edges flow into a
+            source node and flow out of a destination node. These edges
+            must be pushed to 0 to prevent demand leaks or loops.
+        admm_step: float
+            ADMM step size. This may require tuning, but a value of 1 works
+            well enough in many cases.
+        admm_step: int
+            Maximum number of switch-side iterations.
+        l1_threshold: float
+            The coefficient of the L1 norm term. The higher this is, the more
+            sparse the solution becomes. This requires tuning and too large of
+            a value can quickly make the problem infeasible.
+        optimality_tolerance: float
+            Switch-side optimality tolerance (must be rather tight, like `1e-6`)
+        feasibility_tolerance: float
+            Switch-side feasibility tolerance (must also be rather right, like `1e-5`)
+        """
         self._X_0 = X_0
         self._NNT = NNT
         self._mask = mask
@@ -208,7 +276,6 @@ class OnlineTEWorkerNode(DistributedSolverNodeBase):
                 self._solver_params.SwitchFeasibilityTolerance
             )
 
-    # TODO: Record the last epoch that we managed to handle ...
     def do_inner_loop_pgd_update(self, epoch: int) -> Tuple[int, CPUArray, Optional[float]]:
         start = time.perf_counter_ns()
         means = self._solver.update(self._sharing_bias_cached)

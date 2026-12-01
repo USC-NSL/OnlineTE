@@ -14,6 +14,11 @@ from te.algorithms.formulations.path_based.solutions import PathBasedSolution
 
 
 class PDLPPathBasedTE(TELP[PDLPPathBasedSolverParams]):
+    """
+    An honest path-based TE implementation with PDLP.
+    This is superior to Gurobi in terms of warm-start capabilities and model
+    build/update time. We almost always prefer this over Gurobi.
+    """
     def __init__(self, problem_description: TEProblemDescription, solver_params: PDLPPathBasedSolverParams) -> None:
         super().__init__(problem_description, solver_params)
         self._lp: Optional[pdlp.QuadraticProgram] = None
