@@ -37,7 +37,7 @@ cd ansible
 # Prepare each node by installing all dependencies
 ansible-playbook -i hosts distributed_admm/prepare.yaml
 # Start <n> worker nodes (n <= N) for one experiment
-ansible-playbook -i hosts distributed_admm/wait_for_controller --extra-vars "upto=<n>"
+ansible-playbook -i hosts distributed_admm/wait_for_controller.yaml --extra-vars "upto=<n>"
 ```
 
 ## Note: Multicast

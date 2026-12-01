@@ -50,7 +50,7 @@ cd ansible
 # Choose a solver type (either `edge` or `path`)
 export SOLVER_TYPE=path
 # Bring up 11 workers (replace 11 with any number up to 64)
-ansible-playbook -i hosts distribtued_admm/wait_for_controller.yaml -e "upto=10"
+ansible-playbook -i hosts distributed_admm/wait_for_controller.yaml -e "upto=10"
 ```
 You must see something like this:
 ```
